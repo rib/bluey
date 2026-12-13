@@ -1,7 +1,3 @@
-# CLAUDE.md
-
-This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
-
 ## Project Overview
 
 Bluey is a cross-platform Rust library for Bluetooth Low Energy (BLE) communication. The API supports scanning for peripherals, connecting to GATT services, and accessing characteristics and descriptors across Windows, Android, Linux, and Web platforms.
@@ -12,7 +8,7 @@ Bluey is a cross-platform Rust library for Bluetooth Low Energy (BLE) communicat
 
 - **Session**: Central state tracker and API entry point (`bluey/src/session.rs`)
 - **Peripheral**: Represents BLE devices with address, name, RSSI, and GATT services
-- **Service**: GATT services with characteristics and included services  
+- **Service**: GATT services with characteristics and included services
 - **Characteristic**: GATT characteristics with descriptors and value operations
 - **Descriptor**: GATT descriptors with read/write capabilities
 
@@ -32,7 +28,7 @@ All backends implement the `BackendSession` trait and communicate via an event s
 
 The API uses a unified event stream pattern with `Session::events()` providing notifications for:
 - Peripheral discovery and property changes
-- Connection/disconnection events  
+- Connection/disconnection events
 - GATT service/characteristic/descriptor discovery
 - Characteristic value notifications
 
@@ -46,9 +42,11 @@ The API uses a unified event stream pattern with `Session::events()` providing n
 
 ### Platform-Specific Code
 
-- **Android**: Java support classes in `bluey/src/java/` built via Gradle
-- **Windows**: WinRT bindings generated via `build.rs`
-- **Linux**: BlueZ integration via `bluer` dependency
+- **Android**: `bluey/src/android` and Java support classes in `bluey/src/java/` built via Gradle
+- **Linux**: `bluey/src/linux` and BlueZ integration via `bluer` dependency
+- **macOS**: `bluey/src/corebluetooth` for CoreBluetooth bindings
+- **Windows**: `bluey/src/winrt` for WinRT bindings generated via `build.rs`
+- **Web**: `bluey/src/web` for Web Bluetooth API integration
 
 ### Key Files
 
@@ -64,7 +62,7 @@ The API uses a unified event stream pattern with `Session::events()` providing n
 # Main library (host platform)
 cargo build
 
-# All targets in workspace  
+# All targets in workspace
 cargo build --workspace
 
 # Android UI (requires Android SDK/NDK setup)
@@ -80,7 +78,7 @@ cargo ndk -t aarch64-linux-android -o app/src/main/jniLibs/ build
 cargo run --manifest-path bluey-ui/Cargo.toml --features=desktop
 
 # Web build
-cd bluey-web  
+cd bluey-web
 wasm-pack build --target web
 ```
 
@@ -105,27 +103,15 @@ cargo fmt
 cargo check --workspace
 ```
 
-## Platform Support Matrix
-
-| Feature | Windows | Android | Linux | Web |
-|---------|---------|---------|-------|-----|
-| Scanning | ✓ | ✓ | ✓ | ✓ |
-| GATT Operations | ✓ | ✓ | ✓ | ✓ |
-| Peripheral Selection | - | ✓ (Companion API) | - | - |
-| Service Data | ✓ | - | ✓ | ✓ |
-
 ## Key Design Considerations
 
 ### State Management
 
-- Frontend maintains all GATT state; backends are mostly stateless
-- Peripheral handles are platform-specific u32 identifiers
-- State objects use Arc<RwLock<>> for thread-safe access
+- Frontend maintains all GATT state; backends are (ideally) mostly stateless
 - Weak references prevent circular dependencies between Session and Peripherals
 
 ### Android-Specific Notes
 
-- Requires careful request serialization due to stack limitations
 - Supports both traditional scanning and Companion API for device selection
 - Java AAR built via Gradle and included in `bluey-ui/app/libs/`
 - Location permissions required for traditional BLE scanning
@@ -135,29 +121,3 @@ cargo check --workspace
 - Address handling supports both MAC addresses and platform-specific strings
 - Event ordering preserved where possible across platforms
 - Characteristic/descriptor ordering maintained by handle values when available
-
-## Common Patterns
-
-### Basic Scanning
-```rust
-let session = SessionConfig::new().start().await?;
-let events = session.events()?;
-session.start_scanning(Filter::new()).await?;
-// Process events stream for PeripheralFound notifications
-```
-
-### GATT Operations
-```rust
-peripheral.connect().await?;
-peripheral.discover_services(None).await?;
-let services = peripheral.services()?;
-// Access characteristics and perform read/write/subscribe operations
-```
-
-### Testing
-Use the fake backend for unit tests:
-```rust
-let session = SessionConfig::new()
-    .set_backend(Backend::Fake)
-    .start().await?;
-```
