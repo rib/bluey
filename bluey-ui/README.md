@@ -5,7 +5,13 @@ associated services, characteristics and descriptors.
 ![Screenshot of Bluey-UI scanning for devices](docs/images/bluey_ui_scanning.png)
 ![Screenshot of Bluey-UI showing heart rate monitor](docs/images/bluey_ui_hrm.png)
 
-# Building on Windows
+# Building on Linux and Windows
+
+On Linux, the build needs `pkg-config` and the D-Bus development files.
+Scanning requires a Bluetooth adapter and access to BlueZ over the system D-Bus.
+
+Run this from the `bluey-ui` directory.
+
 ```
 cargo run --features=desktop
 ```
