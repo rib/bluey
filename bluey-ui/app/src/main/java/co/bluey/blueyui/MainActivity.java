@@ -1,34 +1,20 @@
 package co.bluey.blueyui;
 
-import androidx.annotation.NonNull;
-import androidx.appcompat.app.AppCompatActivity;
-import androidx.core.app.ActivityCompat;
-import androidx.core.content.ContextCompat;
-import androidx.core.view.WindowCompat;
-import androidx.core.view.WindowInsetsCompat;
-import androidx.core.view.WindowInsetsControllerCompat;
-
-import com.google.androidgamesdk.GameActivity;
-
-import android.Manifest;
 import android.content.Intent;
-import android.os.Bundle;
 import android.content.pm.PackageManager;
-import android.os.Build.VERSION;
-import android.os.Build.VERSION_CODES;
 import android.os.Bundle;
 import android.view.View;
 import android.view.WindowManager;
-import android.util.Log;
 
-import java.util.Objects;
-
+import androidx.annotation.NonNull;
+import androidx.core.view.WindowCompat;
+import androidx.core.view.WindowInsetsCompat;
+import androidx.core.view.WindowInsetsControllerCompat;
+import com.google.androidgamesdk.GameActivity;
+import io.github.bluey_project.bluey.BlePermissions;
 import io.github.bluey_project.bluey.BleSession;
 
 public class MainActivity extends GameActivity {
-    private static final int BLUETOOTH_SCAN_CONNECT_PERMISSION_REQUEST_CODE = 1001;
-    private static final int BLUETOOTH_CONNECT_PERMISSION_REQUEST_CODE = 1002;
-
     static {
         // Load the STL first to workaround issues on old Android versions:
         // "if your app targets a version of Android earlier than Android 4.3
@@ -42,32 +28,6 @@ public class MainActivity extends GameActivity {
         // The name "android-game" depends on your CMake configuration, must be
         // consistent here and inside AndroidManifect.xml
         System.loadLibrary("main");
-    }
-
-    // Check if BLUETOOTH_SCAN permission is granted (Android 12+)
-    public boolean checkBluetoothScanPermission() {
-        return ContextCompat.checkSelfPermission(this,
-                Manifest.permission.BLUETOOTH_SCAN) == PackageManager.PERMISSION_GRANTED;
-    }
-
-    // Check if BLUETOOTH_CONNECT permission is granted (Android 12+)
-    public boolean checkBluetoothConnectPermission() {
-        return ContextCompat.checkSelfPermission(this,
-                Manifest.permission.BLUETOOTH_CONNECT) == PackageManager.PERMISSION_GRANTED;
-    }
-
-    // Request BLUETOOTH_SCAN + BLUETOOTH_CONNECT permission from user
-    public void requestBluetoothScanConnectPermission() {
-        ActivityCompat.requestPermissions(this,
-            new String[]{Manifest.permission.BLUETOOTH_SCAN, Manifest.permission.BLUETOOTH_CONNECT},
-            BLUETOOTH_SCAN_CONNECT_PERMISSION_REQUEST_CODE);
-    }
-
-    // Request BLUETOOTH_CONNECT permission from user
-    public void requestBluetoothConnectPermission() {
-        ActivityCompat.requestPermissions(this,
-                new String[]{Manifest.permission.BLUETOOTH_CONNECT},
-                BLUETOOTH_CONNECT_PERMISSION_REQUEST_CODE);
     }
 
     private void hideSystemUI() {
@@ -112,41 +72,8 @@ public class MainActivity extends GameActivity {
     public void onRequestPermissionsResult(int requestCode, @NonNull String[] permissions, @NonNull int[] grantResults) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults);
 
-        if (permissions.length != grantResults.length) {
-            Log.e("MainActivity", "Spurious OnRequestPermissionResult with mismatching permissions / grantResults lengths");
-            return;
-        }
-        if (requestCode == BLUETOOTH_SCAN_CONNECT_PERMISSION_REQUEST_CODE || requestCode == BLUETOOTH_CONNECT_PERMISSION_REQUEST_CODE) {
-            boolean canConnect = false;
-            boolean canScan = false;
-
-            for (int i = 0; i < permissions.length; i++) {
-                if (Objects.equals(permissions[i], Manifest.permission.BLUETOOTH_CONNECT)) {
-                    if (grantResults[i] == PackageManager.PERMISSION_GRANTED) {
-                        canConnect = true;
-                    }
-                } else if (Objects.equals(permissions[i], Manifest.permission.BLUETOOTH_SCAN)) {
-                    if (grantResults[i] == PackageManager.PERMISSION_GRANTED) {
-                        canScan = true;
-                    }
-                }
-            }
-            boolean status = false;
-            if (requestCode == BLUETOOTH_SCAN_CONNECT_PERMISSION_REQUEST_CODE) {
-                status = canConnect && canScan;
-                Log.w("MainActivity", "BLUETOOTH_SCAN permission " + (canScan ? "granted" : "denied") + ", BLUETOOTH_CONNECT permission " + (canConnect ? "granted" : "denied"));
-            } else if (requestCode == BLUETOOTH_CONNECT_PERMISSION_REQUEST_CODE) {
-                status = canConnect;
-                Log.w("MainActivity", "BLUETOOTH_CONNECT permission " + (canConnect ? "granted" : "denied"));
-            }
-
-            // Notify the native code about the permission result
-            onBluetoothScanPermissionResult(status);
-        }
+        BlePermissions.onRequestPermissionsResult(this, requestCode, permissions, grantResults);
     }
-
-    // Native method to notify about Bluetooth scan permission result
-    private native void onBluetoothScanPermissionResult(boolean granted);
 
     public boolean isGooglePlayGames() {
         PackageManager pm = getPackageManager();

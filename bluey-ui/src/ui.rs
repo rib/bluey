@@ -13,10 +13,13 @@ use bluey::{
     peripheral::Peripheral,
     service::Service,
     uuid::BluetoothUuid,
+    AndroidPermission, PermissionStatus,
 };
 use lazy_static::lazy_static;
 use serde::{de, Deserialize};
-use tracing::{debug, info, trace};
+#[cfg(feature = "android-test")]
+use tracing::info;
+use tracing::{debug, trace};
 use uuid::Uuid;
 
 use crate::ble::{self, BleRequest};
@@ -129,6 +132,8 @@ pub enum Event {
     // Session capabilities and permissions
     SessionFailed(String),
     SelectionFailed(String),
+    OperationFailed(String),
+    PermissionFailed(String),
     SessionInfo {
         supports_scanning: bool,
         supports_select_peripheral: bool,
@@ -230,6 +235,9 @@ pub struct State {
     supports_select_peripheral: bool,
     has_scan_permission: bool,
     has_connect_permission: bool,
+    pending_permission: Option<AndroidPermission>,
+    rationale: HashSet<AndroidPermission>,
+    settings_required: HashSet<AndroidPermission>,
 
     notices: VecDeque<Notice>,
     peripherals: HashSet<Peripheral>,
@@ -660,7 +668,10 @@ impl State {
                     }
                     //ui.label(address_str);
 
-                    let connect = ui.button("Connect");
+                    let connect = ui.add_enabled(
+                        !cfg!(target_os = "android") || self.has_connect_permission,
+                        egui::Button::new("Connect"),
+                    );
                     #[cfg(feature = "android-test")]
                     self.controls
                         .record(format!("connect:{}", peripheral.address()), &connect);
@@ -1095,33 +1106,68 @@ impl State {
         }
     }
 
-    fn draw_permission_options(&mut self, ui: &mut Ui, ble_tx: &UnboundedSender<BleRequest>) {
-        // Keep each action on its own row even on narrow phones.
+    fn permission_button(
+        &mut self, ui: &mut Ui, tx: &UnboundedSender<BleRequest>, permission: AndroidPermission,
+    ) {
+        let (label, _id, reason) = match permission {
+            AndroidPermission::BluetoothConnect => (
+                "Allow connections",
+                "request-connect",
+                "Without connection access you can’t pick a device or read its data.",
+            ),
+            AndroidPermission::BluetoothScan => (
+                "Request scan permission",
+                "request-scan",
+                "Without scan access you can still use the Android picker if available.",
+            ),
+            _ => return,
+        };
+        if self.settings_required.contains(&permission) {
+            ui.add(egui::Label::new("To allow access, open Settings → Apps → Bluey-UI → Permissions → Nearby devices.").wrap());
+            return;
+        }
+        if self.rationale.contains(&permission) {
+            ui.add(egui::Label::new(reason).wrap());
+        }
+        let button = ui.add_enabled(self.pending_permission.is_none(), egui::Button::new(label));
+        #[cfg(feature = "android-test")]
+        self.controls.record(_id, &button);
+        if button.clicked() && tx.send(BleRequest::RequestPermission(permission)).is_ok() {
+            self.pending_permission = Some(permission);
+        }
+    }
+
+    fn scan_button(&mut self, ui: &mut Ui, tx: &UnboundedSender<BleRequest>) {
+        let button = ui.button("Scan");
+        #[cfg(feature = "android-test")]
+        self.controls.record("scan", &button);
+        if button.clicked() && tx.send(BleRequest::StartScanning).is_ok() {
+            self.state = BleState::Scanning;
+        }
+    }
+
+    fn draw_permission_options(&mut self, ui: &mut Ui, tx: &UnboundedSender<BleRequest>) {
         ui.vertical_centered_justified(|ui| {
             ui.spacing_mut().item_spacing.y = 10.0;
             ui.spacing_mut().interact_size.y = 44.0;
-            if self.supports_select_peripheral {
+            if !self.has_connect_permission {
+                ui.heading("Connect to a device");
+                ui.add(egui::Label::new("Allow Bluey-UI to connect to a device you choose and read its data.").wrap());
+                self.permission_button(ui, tx, AndroidPermission::BluetoothConnect);
+            } else if self.supports_select_peripheral {
                 ui.heading("Choose a device");
-                if self.has_connect_permission {
-                    ui.add(egui::Label::new("Use the Android picker to choose one device without granting scan permission.").wrap());
-                    self.select_device_button(ui, ble_tx);
-                } else {
-                    ui.add(egui::Label::new("Allow connections to use the Android device picker without granting scan permission.").wrap());
-                    if ui.button("Allow connections").clicked() {
-                        let _ = ble_tx.send(BleRequest::RequestConnectPermission);
-                    }
-                }
-                ui.add_space(6.0);
+                ui.add(egui::Label::new("Use the Android picker to choose one device without granting scan permission.").wrap());
+                self.select_device_button(ui, tx);
+            }
+            if self.supports_select_peripheral || !self.has_connect_permission {
                 ui.separator();
-                ui.add_space(6.0);
             }
             ui.heading("Scan nearby");
-            ui.add(egui::Label::new("To list nearby devices here, allow Bluey-UI to scan for them.").wrap());
-            let request = ui.button("Request scan permission");
-            #[cfg(feature = "android-test")]
-            self.controls.record("request-scan", &request);
-            if request.clicked() {
-                let _ = ble_tx.send(BleRequest::RequestScanConnectPermission);
+            if self.has_scan_permission {
+                self.scan_button(ui, tx);
+            } else {
+                ui.add(egui::Label::new("Allow Bluey-UI to find and list nearby Bluetooth devices.").wrap());
+                self.permission_button(ui, tx, AndroidPermission::BluetoothScan);
             }
         });
     }
@@ -1144,14 +1190,7 @@ impl State {
             BleState::Idle => {
                 ui.horizontal_wrapped(|ui| {
                     if self.supports_scanning {
-                        let scan = ui.button("Scan");
-                        #[cfg(feature = "android-test")]
-                        self.controls.record("scan", &scan);
-                        if scan.clicked() {
-                            debug!("Start scanning...");
-                            let _ = ble_tx.send(BleRequest::StartScanning);
-                            self.state = BleState::Scanning;
-                        }
+                        self.scan_button(ui, ble_tx);
                     } else if !self.supports_select_peripheral {
                         ui.label("No scanning support");
                     }
@@ -1161,6 +1200,13 @@ impl State {
                 });
             }
             BleState::Scanning => {
+                if cfg!(target_os = "android")
+                    && !self.has_connect_permission
+                    && !self.peripherals.is_empty()
+                {
+                    ui.label("Allow connections to read data from a device.");
+                    self.permission_button(ui, ble_tx, AndroidPermission::BluetoothConnect);
+                }
                 ui.horizontal(|ui| {
                     let stop = ui.button("Stop Scanning");
                     #[cfg(feature = "android-test")]
@@ -1255,6 +1301,68 @@ impl State {
                 self.supports_select_peripheral = supports_select_peripheral;
                 self.has_scan_permission = has_scan_permission;
                 self.has_connect_permission = has_connect_permission;
+                if self.state == BleState::Scanning && !has_scan_permission {
+                    self.state = BleState::Idle;
+                }
+            }
+            Event::OperationFailed(reason) => {
+                self.state = BleState::Idle;
+                self.post_notice(Level::Error, reason);
+            }
+            Event::PermissionFailed(reason) => {
+                self.pending_permission = None;
+                self.post_notice(Level::Error, reason);
+            }
+            Event::Ble(bluey::Event::PermissionRequestFailed) => {
+                self.pending_permission = None;
+                self.post_notice(Level::Error, "Could not open the permission dialog.".into());
+            }
+            Event::Ble(bluey::Event::PermissionsChanged { permissions, .. }) => {
+                for (permission, status) in permissions {
+                    if matches!(
+                        status,
+                        PermissionStatus::NotGranted {
+                            should_show_rationale: true
+                        }
+                    ) {
+                        self.rationale.insert(permission);
+                    } else {
+                        self.rationale.remove(&permission);
+                    }
+                    if status == PermissionStatus::Granted {
+                        self.settings_required.remove(&permission);
+                    }
+                    #[cfg(feature = "android-test")]
+                    info!(
+                        "BLUEY_TEST grant {permission:?} {}",
+                        status == PermissionStatus::Granted
+                    );
+                }
+            }
+            Event::Ble(bluey::Event::PermissionRequestCompleted {
+                permissions,
+                cancelled,
+                ..
+            }) => {
+                self.pending_permission = None;
+                for (permission, status) in permissions {
+                    #[cfg(feature = "android-test")]
+                    info!("BLUEY_TEST result {permission:?} {status:?} cancelled={cancelled}");
+                    if !cancelled
+                        && matches!(
+                            status,
+                            PermissionStatus::NotGranted {
+                                should_show_rationale: false
+                            }
+                        )
+                    {
+                        self.settings_required.insert(permission);
+                    }
+                }
+            }
+            Event::Ble(bluey::Event::PeripheralFailedToConnect { .. }) => {
+                self.state = BleState::Idle;
+                self.post_notice(Level::Error, "Could not connect to this device.".into());
             }
             Event::Ble(bluey::Event::PeripheralFound {
                 peripheral,
@@ -1264,6 +1372,8 @@ impl State {
             }) => {
                 if !self.peripherals.contains(&peripheral) {
                     self.peripherals.insert(peripheral);
+                    #[cfg(feature = "android-test")]
+                    info!("BLUEY_TEST found {address}");
                     debug!("UI: peripheral found {name}: {address}");
                 }
             }

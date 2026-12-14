@@ -1,7 +1,5 @@
 #[cfg(target_os = "android")]
 use android_activity::AndroidApp;
-#[cfg(target_os = "android")]
-use jni::vm::JavaVM;
 use tracing::{debug, error, info, trace, warn};
 
 use crate::tokio_runtime::*;
@@ -28,8 +26,7 @@ pub enum BleRequest {
     StartScanning,
     StopScanning,
     SelectDevice,
-    RequestScanConnectPermission,
-    RequestConnectPermission,
+    RequestPermission(bluey::AndroidPermission),
     #[cfg(target_os = "android")]
     RefreshPermissions,
     Connect(Peripheral),
@@ -208,6 +205,8 @@ impl BleService {
         //let scanner = session.start_scanning(filter)
         //let scanner = bluetooth_scanner_new(runtime, session);
         let events = session.events()?;
+        #[cfg(target_os = "android")]
+        session.refresh_permissions()?;
 
         let mut mainloop = StreamMap::new();
 
@@ -244,35 +243,42 @@ impl BleService {
             match event {
                 Event::UiRequest(req) => {
                     match req {
-                        BleRequest::StartScanning => {
-                            match state {
-                                State::Idle => {
-                                    let filter = session::Filter::new();
-                                    debug!("Starting scanning...");
-                                    session.start_scanning(filter).await?; // FIXME: don't quit service on error
-                                    state = State::Scanning;
-                                    #[cfg(feature = "android-test")]
-                                    tracing::info!("BLUEY_TEST started");
+                        BleRequest::StartScanning => match state {
+                            State::Idle => {
+                                let filter = session::Filter::new();
+                                debug!("Starting scanning...");
+                                if let Err(err) = session.start_scanning(filter).await {
+                                    let _ = event_proxy.send_event(ui::Event::OperationFailed(
+                                        format!("Could not scan. {err}"),
+                                    ));
+                                    send_session_info();
+                                    continue;
                                 }
-                                _ => {
-                                    error!("Can only start scanning when idle");
-                                }
+                                state = State::Scanning;
+                                #[cfg(feature = "android-test")]
+                                tracing::info!("BLUEY_TEST started");
                             }
-                        }
-                        BleRequest::StopScanning => {
-                            match state {
-                                State::Scanning => {
-                                    debug!("Stopping scanning...");
-                                    session.stop_scanning().await?; // FIXME: don't quit service on error
-                                    state = State::Idle;
-                                    #[cfg(feature = "android-test")]
-                                    tracing::info!("BLUEY_TEST stopped");
-                                }
-                                _ => {
-                                    trace!("Ignoring redundant request to stop scanning");
-                                }
+                            _ => {
+                                error!("Can only start scanning when idle");
                             }
-                        }
+                        },
+                        BleRequest::StopScanning => match state {
+                            State::Scanning => {
+                                debug!("Stopping scanning...");
+                                if let Err(err) = session.stop_scanning().await {
+                                    let _ = event_proxy.send_event(ui::Event::OperationFailed(
+                                        format!("Could not stop scanning. {err}"),
+                                    ));
+                                    send_session_info();
+                                }
+                                state = State::Idle;
+                                #[cfg(feature = "android-test")]
+                                tracing::info!("BLUEY_TEST stopped");
+                            }
+                            _ => {
+                                trace!("Ignoring redundant request to stop scanning");
+                            }
+                        },
                         BleRequest::SelectDevice => {
                             if state != State::Idle {
                                 let _ = event_proxy.send_event(ui::Event::SelectionFailed(
@@ -293,54 +299,29 @@ impl BleService {
                             }
                         }
                         #[cfg(target_os = "android")]
-                        BleRequest::RefreshPermissions => send_session_info(),
-                        BleRequest::RequestScanConnectPermission
-                        | BleRequest::RequestConnectPermission => {
-                            #[cfg(target_os = "android")]
-                            {
-                                use jni::objects::JObject;
-                                use jni::refs::Global;
-                                let vm = JavaVM::singleton().unwrap();
-                                let result =
-                                    vm.attach_current_thread(|env| -> jni::errors::Result<_> {
-                                        use jni::{jni_sig, jni_str};
-
-                                        let activity: jni::sys::jobject =
-                                            service_config.android_app.activity_as_ptr().cast();
-                                        let activity = unsafe {
-                                            env.as_cast_raw::<Global<JObject>>(&activity)?
-                                        };
-
-                                        let method = if matches!(
-                                            req,
-                                            BleRequest::RequestConnectPermission
-                                        ) {
-                                            jni_str!("requestBluetoothConnectPermission")
-                                        } else {
-                                            jni_str!("requestBluetoothScanConnectPermission")
-                                        };
-                                        env.call_method(&activity, method, jni_sig!("()V"), &[])?;
-                                        Ok(())
-                                    });
-                                if let Err(err) = result {
-                                    let _ = event_proxy.send_event(ui::Event::ShowText(
-                                        Level::Error,
-                                        format!("Failed to request permission: {:#?}", err),
-                                    ));
-                                }
+                        BleRequest::RefreshPermissions => {
+                            if let Err(err) = session.refresh_permissions() {
+                                warn!("Could not refresh permissions: {err}");
                             }
-                            #[cfg(not(target_os = "android"))]
-                            {
-                                warn!(
-                                    "Requesting scan permission on non-Android platform - ignoring"
-                                );
+                        }
+                        BleRequest::RequestPermission(_permission) => {
+                            #[cfg(target_os = "android")]
+                            if let Err(err) = session.request_permissions(&[_permission]).await {
+                                let _ = event_proxy
+                                    .send_event(ui::Event::PermissionFailed(err.to_string()));
                             }
                         }
                         BleRequest::Connect(peripheral) => {
                             debug!("Ble: request connect...");
                             if state == State::Scanning {
-                                session.stop_scanning().await?; // FIXME: don't quit service on error
                                 state = State::Idle;
+                                if let Err(err) = session.stop_scanning().await {
+                                    let _ = event_proxy.send_event(ui::Event::OperationFailed(
+                                        format!("Could not stop scanning. {err}"),
+                                    ));
+                                    send_session_info();
+                                    continue;
+                                }
                             }
 
                             match peripheral.connect().await {
@@ -348,10 +329,10 @@ impl BleService {
                                     state = State::Connecting;
                                 }
                                 Err(err) => {
-                                    let _ = event_proxy.send_event(ui::Event::ShowText(
-                                        Level::Error,
-                                        format!("Failed to connect: {:#?}", err),
+                                    let _ = event_proxy.send_event(ui::Event::OperationFailed(
+                                        format!("Could not connect. {err}"),
                                     ));
+                                    send_session_info();
                                 }
                             }
                         }
@@ -455,6 +436,13 @@ impl BleService {
                 Event::Update => {}
                 Event::BtEvent(event) => {
                     match &event {
+                        bluey::Event::PermissionsChanged { .. } => {
+                            if state == State::Scanning && !session.has_scan_permission() {
+                                let _ = session.stop_scanning().await;
+                                state = State::Idle;
+                            }
+                            send_session_info();
+                        }
                         bluey::Event::PeripheralConnected { .. } => state = State::Connected,
                         bluey::Event::PeripheralDisconnected { .. }
                         | bluey::Event::PeripheralFailedToConnect { .. } => state = State::Idle,
@@ -532,19 +520,4 @@ impl BleService {
 
         Ok(())
     }
-}
-
-#[cfg(target_os = "android")]
-#[allow(non_snake_case)]
-#[no_mangle]
-pub extern "system" fn Java_co_bluey_blueyui_MainActivity_onBluetoothScanPermissionResult<
-    'local,
->(
-    _unowned_env: jni::EnvUnowned<'local>, _this: jni::objects::JObject<'local>,
-    granted: jni::sys::jboolean,
-) {
-    info!(
-        "Bluetooth Scan/Connect Permission Result: granted={}",
-        granted
-    );
 }

@@ -51,9 +51,18 @@ Cancelling the picker returns to the device list. Select **Connect** next to
 the chosen device to browse its services.
 
 For direct scanning, use **Request scan permission**. The app requests
-Bluetooth scan and connect permissions. Bluey-UI never derives location from
+only scan access. Choose **Allow connections** separately to connect to a
+device. You can decline either request and continue using other features.
+Bluey-UI refreshes the grants when the window regains focus, including
+after a visit to Android settings.
+
+Bluey-UI never derives location from
 scan results, so it declares `neverForLocation`. Android may filter some BLE
 beacons in this mode.
+
+Normal builds log warnings and errors by default. The `android-test` feature
+adds diagnostics including Bluetooth addresses and characteristic values.
+Keep these test builds and logs separate from production releases.
 
 ## Android Java support
 
