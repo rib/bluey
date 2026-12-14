@@ -104,7 +104,11 @@ public class MainActivity extends GameActivity {
     protected void onActivityResult(int requestCode, int resultCode, Intent data) {
         if (requestCode == BleSession.COMPANION_CHOOSER_REQUEST_CODE) {
             if (resultCode == Activity.RESULT_OK && data != null) {
-                BleSession.onCompanionChooserResult(resultCode, data);
+                try {
+                    BleSession.onCompanionChooserResult(resultCode, data);
+                } catch (SecurityException e) {
+                    Log.w("MainActivity", "Cannot read the selected device without BLUETOOTH_CONNECT", e);
+                }
             }
         } else {
             super.onActivityResult(requestCode, resultCode, data);

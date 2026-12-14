@@ -17,17 +17,25 @@ cargo run --features=desktop
 ```
 
 # Building on Android
-```
+
+Run these commands from `bluey-ui`. The ARM64 build was tested with JDK 21,
+Android SDK Platform 36, Build Tools 36.0.0 and NDK r29. Install the NDK
+under the SDK so Gradle can find its tools when packaging the native library.
+
+```bash
 export ANDROID_HOME="path/to/sdk"
-export ANDROID_NDK_HOME="path/to/ndk"
+export ANDROID_NDK_HOME="$ANDROID_HOME/ndk/29.0.14206865"
 
 rustup target add aarch64-linux-android
 cargo install cargo-ndk
 
-cargo ndk -t aarch64-linux-android -o app/src/main/jniLibs/  build
+cargo ndk -t aarch64-linux-android -o app/src/main/jniLibs/ build
 ./gradlew build
-./gradlew installDebug
 ```
+
+The debug APK is at `app/build/outputs/apk/debug/app-debug.apk`.
+To install it on a connected ARM64 device running Android 12 or newer,
+run `./gradlew installDebug`.
 
 ## Permissions
 
@@ -50,9 +58,10 @@ currently not conveniently configurable, e.g. via a feature.
 
 # Updating app/libs/bluey-debug.aar
 
-For convenience this crate currently just has a pre-built aar
-with the Java support classes of Bluey. To re-build this if
-you've made changes to any of Bluey's Java code:
+The app and Rust JNI bindings use the `co.bluey` classes in the bundled
+AAR. The current Java sources use `io.github.bluey_project.bluey`. Update
+the app imports and JNI class names to match before replacing the AAR.
+Once the packages match, rebuild and copy it with these commands.
 
 ```
 cd ../bluey/src/java
