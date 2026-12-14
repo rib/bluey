@@ -1,5 +1,5 @@
 pub mod bumble;
-mod companion;
+mod system_ui;
 use std::env;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -56,7 +56,7 @@ async fn build_apk(sdk: &Path, out: &Path) -> Result<PathBuf> {
 #[derive(Clone, Copy)]
 pub enum Permissions {
     All,
-    ConnectOnly,
+    Fresh,
 }
 
 struct Device {
@@ -91,27 +91,23 @@ impl Device {
             Permissions::All => {
                 self.adb(&["install", "-r", "-g", apk]).await?;
             }
-            Permissions::ConnectOnly => {
-                self.adb(&["install", "-r", apk]).await?;
-                // Reinstalling an existing APK can preserve prior grants.
-                self.adb(&[
-                    "shell",
-                    "pm",
-                    "revoke",
-                    PACKAGE,
-                    "android.permission.BLUETOOTH_SCAN",
-                ])
-                .await?;
-                self.adb(&[
-                    "shell",
-                    "pm",
-                    "grant",
-                    PACKAGE,
-                    "android.permission.BLUETOOTH_CONNECT",
-                ])
-                .await?;
+            Permissions::Fresh => {
+                // Only the disposable emulator created for this test is addressed.
+                if self
+                    .adb(&["shell", "pm", "list", "packages", PACKAGE])
+                    .await?
+                    .lines()
+                    .any(|line| line == format!("package:{PACKAGE}"))
+                {
+                    self.adb(&["uninstall", PACKAGE]).await?;
+                }
+                self.adb(&["install", apk]).await?;
             }
         }
+        self.start_activity().await
+    }
+
+    async fn start_activity(&self) -> Result<String> {
         let start = self
             .adb(&[
                 "shell",
@@ -309,6 +305,53 @@ impl App {
                 self.out.display()
             )
         })?
+    }
+
+    pub async fn revoke_scan(&mut self) -> Result<()> {
+        self.device
+            .adb(&[
+                "shell",
+                "pm",
+                "revoke",
+                PACKAGE,
+                "android.permission.BLUETOOTH_SCAN",
+            ])
+            .await?;
+        // Android may kill the process on revocation. Verify startup from
+        // actual grants and discard any events from the previous process.
+        self.pid = self.device.start_activity().await?;
+        Ok(())
+    }
+
+    pub async fn grant_scan_in_background(&self) -> Result<()> {
+        self.device
+            .adb(&["shell", "input", "keyevent", "KEYCODE_HOME"])
+            .await?;
+        self.device
+            .adb(&[
+                "shell",
+                "pm",
+                "grant",
+                PACKAGE,
+                "android.permission.BLUETOOTH_SCAN",
+            ])
+            .await?;
+        self.device
+            .adb(&[
+                "shell",
+                "am",
+                "start",
+                "-W",
+                "-n",
+                &format!("{PACKAGE}/.MainActivity"),
+            ])
+            .await?;
+        let pid = self.device.adb(&["shell", "pidof", PACKAGE]).await?;
+        ensure!(
+            pid == self.pid,
+            "Expected to resume the original app process"
+        );
+        Ok(())
     }
 
     pub async fn event(&self, expected: &str) -> Result<()> {
