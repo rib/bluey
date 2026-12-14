@@ -51,8 +51,9 @@ Cancelling the picker returns to the device list. Select **Connect** next to
 the chosen device to browse its services.
 
 For direct scanning, use **Request scan permission**. The app requests
-Bluetooth scan and connect permissions. If your device requires location
-access for scanning, enable it in Android settings.
+Bluetooth scan and connect permissions. Bluey-UI never derives location from
+scan results, so it declares `neverForLocation`. Android may filter some BLE
+beacons in this mode.
 
 ## Android Java support
 

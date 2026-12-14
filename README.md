@@ -45,6 +45,28 @@ This is the state that can be discovered while scanning for peripherals (without
 | Service Data | ✓ |   |
 | Manufacturer Data | ✓ | ✓ |
 
+## Android permissions
+
+The Java library targets Android 12 and newer (API 31+). Its manifest leaves
+permission and hardware declarations to the app. Apps upgrading from the old
+AAR must declare the permissions they use in their own manifest.
+
+* **Companion picker and GATT**. Declare and request `BLUETOOTH_CONNECT`.
+  Bluey reads the selected device name. Declare the
+  `android.software.companion_device_setup` feature with `android:required`
+  set according to whether you offer a fallback. The system picker can need
+  Location Services enabled even though your app needs no location grant.
+* **Direct scanning without location**. Declare `BLUETOOTH_SCAN` with
+  `android:usesPermissionFlags="neverForLocation"` only if your app never
+  derives physical location from Bluetooth. Android can filter some beacons.
+  Request scan access when scanning and connect access for connections.
+  See the [Bluey-UI manifest](bluey-ui/app/src/main/AndroidManifest.xml).
+* **Location-aware scanning**. Omit that assertion. Declare scan access
+  and both coarse and fine location. Request coarse and fine together,
+  explain the use of location, and account for an approximate-only grant.
+  Bluetooth permission alone may start a scan without delivering results.
+  See [Android Bluetooth permissions](https://developer.android.com/develop/connectivity/bluetooth/bt-permissions).
+
 ## Device selection
 
 Subscribe to `session.events()` before calling `session.select_peripheral(filter).await`.

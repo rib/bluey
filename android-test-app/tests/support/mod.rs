@@ -94,20 +94,14 @@ impl Device {
             Permissions::ConnectOnly => {
                 self.adb(&["install", "-r", apk]).await?;
                 // Reinstalling an existing APK can preserve prior grants.
-                for permission in [
-                    "BLUETOOTH_SCAN",
-                    "ACCESS_FINE_LOCATION",
-                    "ACCESS_COARSE_LOCATION",
-                ] {
-                    self.adb(&[
-                        "shell",
-                        "pm",
-                        "revoke",
-                        PACKAGE,
-                        &format!("android.permission.{permission}"),
-                    ])
-                    .await?;
-                }
+                self.adb(&[
+                    "shell",
+                    "pm",
+                    "revoke",
+                    PACKAGE,
+                    "android.permission.BLUETOOTH_SCAN",
+                ])
+                .await?;
                 self.adb(&[
                     "shell",
                     "pm",
