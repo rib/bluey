@@ -1123,7 +1123,12 @@ impl State {
             _ => return,
         };
         if self.settings_required.contains(&permission) {
-            ui.add(egui::Label::new("To allow access, open Settings → Apps → Bluey-UI → Permissions → Nearby devices.").wrap());
+            ui.add(
+                egui::Label::new(
+                    "Open Bluey-UI in Android settings. Under Permissions, allow Nearby devices.",
+                )
+                .wrap(),
+            );
             return;
         }
         if self.rationale.contains(&permission) {
