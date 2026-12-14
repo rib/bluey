@@ -127,6 +127,7 @@ pub enum Event {
     UpdateDescriptorValue(Descriptor, Vec<u8>),
 
     // Session capabilities and permissions
+    SessionFailed(String),
     SessionInfo {
         supports_scanning: bool,
         supports_select_peripheral: bool,
@@ -220,6 +221,7 @@ pub struct State {
     state: BleState,
 
     // Session capabilities and permissions
+    session_error: Option<String>,
     supports_scanning: bool,
     supports_select_peripheral: bool,
     has_scan_permission: bool,
@@ -1072,6 +1074,10 @@ impl State {
     fn draw_connect_buttons(
         &mut self, ui: &mut egui::Ui, ble_tx: &UnboundedSender<ble::BleRequest>,
     ) {
+        if let Some(reason) = &self.session_error {
+            ui.colored_label(ui.visuals().error_fg_color, reason);
+            return;
+        }
         if cfg!(target_os = "android") {
             // DEBUG
             ui.label(egui::RichText::new(format!("State = {:?}", self.state)).size(20.0));
@@ -1251,12 +1257,14 @@ impl State {
 
     pub fn handle_event(&mut self, event: Event, ble_tx: &UnboundedSender<ble::BleRequest>) {
         match event {
+            Event::SessionFailed(reason) => self.session_error = Some(reason),
             Event::SessionInfo {
                 supports_scanning,
                 supports_select_peripheral,
                 has_scan_permission,
                 has_connect_permission,
             } => {
+                self.session_error = None;
                 self.supports_scanning = supports_scanning;
                 self.supports_select_peripheral = supports_select_peripheral;
                 self.has_scan_permission = has_scan_permission;

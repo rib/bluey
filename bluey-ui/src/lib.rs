@@ -154,6 +154,7 @@ fn _main(event_loop: winit::event_loop::EventLoop<ui::Event>, config: ble::BleSe
                 }
                 (_, UserEvent(user_event)) => {
                     ui_state.handle_event(user_event, &tx);
+                    ctx.request_repaint();
                 }
                 (
                     Some(window),

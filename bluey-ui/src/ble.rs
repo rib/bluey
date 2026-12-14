@@ -153,7 +153,7 @@ impl BleService {
         info!("Starting Bluetooth Service...");
 
         #[cfg(target_os = "android")]
-        let session = {
+        let session_result = {
             use jni::objects::JObject;
             use jni::refs::Global;
             use jni::vm::JavaVM;
@@ -177,11 +177,21 @@ impl BleService {
                 })
                 .unwrap();
 
-            config.start().await?
+            config.start().await
         };
 
         #[cfg(not(target_os = "android"))]
-        let session = bluey::session::SessionConfig::new().start().await?;
+        let session_result = session::SessionConfig::new().start().await;
+
+        let session = session_result.inspect_err(|err| {
+            let reason = match err {
+                bluey::Error::Unavailable(
+                    bluey::State::Unknown(Some(reason)) | bluey::State::Unsupported(Some(reason)),
+                ) => reason.clone(),
+                _ => err.to_string(),
+            };
+            let _ = event_proxy.send_event(ui::Event::SessionFailed(reason));
+        })?;
 
         // Send session capabilities and permissions to UI
         let supports_scanning = session.supports_scanning();
