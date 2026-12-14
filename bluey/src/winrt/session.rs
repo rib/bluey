@@ -906,7 +906,7 @@ impl BackendSession for WinrtSession {
         Ok(())
     }
 
-    async fn select_peripheral(&self, filter: &Filter) -> Result<PeripheralHandle> {
+    async fn select_peripheral(&self, filter: &Filter) -> Result<()> {
         Err(Error::Unsupported)
     }
 

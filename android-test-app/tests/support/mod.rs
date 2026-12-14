@@ -1,4 +1,5 @@
 pub mod bumble;
+mod companion;
 use std::env;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -52,6 +53,12 @@ async fn build_apk(sdk: &Path, out: &Path) -> Result<PathBuf> {
     Ok(apk)
 }
 
+#[derive(Clone, Copy)]
+pub enum Permissions {
+    All,
+    ConnectOnly,
+}
+
 struct Device {
     adb: PathBuf,
     serial: String,
@@ -75,17 +82,42 @@ impl Device {
         Ok(stdout.trim().to_owned())
     }
 
-    async fn launch(&self, apk: &Path) -> Result<String> {
+    async fn launch(&self, apk: &Path, permissions: Permissions) -> Result<String> {
         self.adb(&["shell", "input", "keyevent", "KEYCODE_WAKEUP"])
             .await?;
         self.adb(&["shell", "wm", "dismiss-keyguard"]).await?;
-        self.adb(&[
-            "install",
-            "-r",
-            "-g",
-            apk.to_str().context("invalid APK path")?,
-        ])
-        .await?;
+        let apk = apk.to_str().context("invalid APK path")?;
+        match permissions {
+            Permissions::All => {
+                self.adb(&["install", "-r", "-g", apk]).await?;
+            }
+            Permissions::ConnectOnly => {
+                self.adb(&["install", "-r", apk]).await?;
+                // Reinstalling an existing APK can preserve prior grants.
+                for permission in [
+                    "BLUETOOTH_SCAN",
+                    "ACCESS_FINE_LOCATION",
+                    "ACCESS_COARSE_LOCATION",
+                ] {
+                    self.adb(&[
+                        "shell",
+                        "pm",
+                        "revoke",
+                        PACKAGE,
+                        &format!("android.permission.{permission}"),
+                    ])
+                    .await?;
+                }
+                self.adb(&[
+                    "shell",
+                    "pm",
+                    "grant",
+                    PACKAGE,
+                    "android.permission.BLUETOOTH_CONNECT",
+                ])
+                .await?;
+            }
+        }
         let start = self
             .adb(&[
                 "shell",
@@ -104,6 +136,11 @@ impl Device {
         let pid = self.adb(&["shell", "pidof", PACKAGE]).await?;
         ensure!(pid.parse::<u32>().is_ok(), "Unexpected app PID: {pid}");
 
+        self.wait_for_input().await?;
+        Ok(pid)
+    }
+
+    async fn wait_for_input(&self) -> Result<()> {
         // The app can gain focus while Android is still animating away the
         // splash screen. Require a stable input target across the transition.
         let mut was_ready = false;
@@ -114,7 +151,7 @@ impl Device {
                     && line.contains("inputConfig=0x0, alpha=1,")
             }) && !windows.contains("Splash Screen");
             if ready && was_ready {
-                return Ok(pid);
+                return Ok(());
             }
             was_ready = ready;
             sleep(Duration::from_millis(400)).await;
@@ -125,7 +162,9 @@ impl Device {
 // Tests share the same AVD, Gradle output and Netsim radio.
 static EMULATOR: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
-pub async fn run(name: &str, scenario: impl AsyncFnOnce(&mut App) -> Result<()>) -> Result<()> {
+pub async fn run(
+    name: &str, permissions: Permissions, scenario: impl AsyncFnOnce(&mut App) -> Result<()>,
+) -> Result<()> {
     let _guard = EMULATOR.lock().await;
     tracing_subscriber::fmt().with_ansi(false).try_init().ok();
     let sdk = PathBuf::from(env::var_os("ANDROID_HOME").context("Set ANDROID_HOME")?);
@@ -171,7 +210,7 @@ pub async fn run(name: &str, scenario: impl AsyncFnOnce(&mut App) -> Result<()>)
                 .join(format!("adb{}", env::consts::EXE_SUFFIX)),
             serial: instance.serial().to_owned(),
         };
-        let pid = timeout(Duration::from_secs(60), device.launch(&apk))
+        let pid = timeout(Duration::from_secs(60), device.launch(&apk, permissions))
             .await
             .context(
                 "Timed out installing the APK or waiting for MainActivity to accept input",
@@ -304,6 +343,30 @@ impl App {
 
     pub async fn control(&self, name: &str) -> Result<Position> {
         self.wait_for(name, |s| s.controls.get(name).copied()).await
+    }
+
+    // Android can consume the first tap during its launch transition even
+    // after granting focus. Never repeat a touch that reached the app.
+    pub async fn first_tap(&mut self, name: &str) -> Result<()> {
+        let pos = self.control(name).await?;
+        self.touch(name, pos).await?;
+        let sent = tokio::time::Instant::now();
+        let retry = self
+            .wait_for("initial touch", |s| {
+                if s.events.contains(&"touch") || s.controls.get(name) != Some(&pos) {
+                    Some(false)
+                } else if sent.elapsed() >= Duration::from_secs(2) {
+                    Some(true)
+                } else {
+                    None
+                }
+            })
+            .await?;
+        if retry {
+            println!("Android did not deliver the launch tap. Retrying {name}.");
+            self.touch(name, pos).await?;
+        }
+        self.event("touch").await
     }
 
     pub async fn tap(&mut self, name: &str) -> Result<()> {

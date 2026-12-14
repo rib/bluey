@@ -149,7 +149,7 @@ pub(crate) trait BackendSession {
     async fn start_scanning(&self, filter: &Filter) -> Result<()>;
     async fn stop_scanning(&self) -> Result<()>;
 
-    async fn select_peripheral(&self, filter: &Filter) -> Result<PeripheralHandle>;
+    async fn select_peripheral(&self, filter: &Filter) -> Result<()>;
 
     fn declare_peripheral(&self, address: Address, name: String) -> Result<PeripheralHandle>;
 
@@ -1536,6 +1536,20 @@ impl Session {
                 BackendEvent::PeripheralFound { peripheral_handle } => {
                     session.ensure_peripheral_state(peripheral_handle);
                 }
+                BackendEvent::PeripheralSelectionCancelled => {
+                    let _ = session.event_bus.send(Event::PeripheralSelectionCancelled);
+                }
+                BackendEvent::PeripheralSelectionFailed { reason } => {
+                    let _ = session
+                        .event_bus
+                        .send(Event::PeripheralSelectionFailed { reason });
+                }
+                BackendEvent::PeripheralSelected { peripheral_handle } => {
+                    let peripheral = session.get_application_peripheral(peripheral_handle);
+                    let _ = session
+                        .event_bus
+                        .send(Event::PeripheralSelected { peripheral });
+                }
                 BackendEvent::PeripheralConnected { peripheral_handle } => {
                     if let Err(err) = session.on_peripheral_connected(peripheral_handle) {
                         log::error!("Error handling peripheral connection event: {:?}", err);
@@ -1772,6 +1786,8 @@ impl Session {
         Ok(self.events()?.filter_map(move |event| async move {
             match event {
                 Event::PeripheralFound{..} => None,
+                Event::PeripheralSelectionCancelled | Event::PeripheralSelectionFailed { .. } => Some(event),
+                Event::PeripheralSelected { ref peripheral, .. } |
                 Event::PeripheralConnected { ref peripheral, .. } => { if peripheral.peripheral_handle == filter_handle { Some(event) } else { None } },
                 Event::PeripheralFailedToConnect { ref peripheral, .. } => { if peripheral.peripheral_handle == filter_handle { Some(event) } else { None } },
                 Event::PeripheralDisconnected { ref peripheral, .. } => { if peripheral.peripheral_handle == filter_handle { Some(event) } else { None } },
@@ -1855,13 +1871,20 @@ impl Session {
         Ok(())
     }
 
-    pub async fn select_peripheral(&self, filter: Filter) -> Result<Peripheral> {
+    /// Request a device through the platform chooser.
+    ///
+    /// Subscribe to [`Self::events`] before calling this method. Success means
+    /// the request was accepted. The chosen device arrives through
+    /// [`Event::PeripheralSelected`], even for an already known peripheral.
+    /// On Android the picker may still be open when this returns. If dismissed
+    /// it sends [`Event::PeripheralSelectionCancelled`]. An asynchronous failure
+    /// sends [`Event::PeripheralSelectionFailed`].
+    pub async fn select_peripheral(&self, filter: Filter) -> Result<()> {
         if !self.supports_select_peripheral() {
             return Err(Error::Unsupported);
         }
 
-        let peripheral_handle = self.backend.api().select_peripheral(&filter).await?;
-        Ok(self.get_application_peripheral(peripheral_handle))
+        self.backend.api().select_peripheral(&filter).await
     }
 
     pub fn peripherals(&self) -> Result<Vec<Peripheral>> {

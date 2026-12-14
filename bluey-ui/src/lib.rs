@@ -166,6 +166,19 @@ fn _main(event_loop: winit::event_loop::EventLoop<ui::Event>, config: ble::BleSe
                 ) if window.window.id() == window_id => {
                     trace!("Window Event: {event:?}");
 
+                    #[cfg(feature = "android-test")]
+                    if matches!(&event, winit::event::WindowEvent::Touch(touch)
+                        if touch.phase == winit::event::TouchPhase::Started)
+                    {
+                        tracing::info!("BLUEY_TEST touch");
+                    }
+
+                    // Permission dialogs and Android settings can change grants while
+                    // the activity is in the background.
+                    #[cfg(target_os = "android")]
+                    if matches!(event, winit::event::WindowEvent::Focused(true)) {
+                        let _ = tx.send(ble::BleRequest::RefreshPermissions);
+                    }
                     let response = window.state.on_window_event(&window.window, &event);
                     // egui_winit probably shouldn't be returning repaint=true for RedrawRequested
                     // events but in any case we special case RedrawRequested events here so we can

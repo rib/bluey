@@ -29,7 +29,9 @@ pub enum BleRequest {
     StopScanning,
     SelectDevice,
     RequestScanConnectPermission,
-    //RequestConnectPermission,
+    RequestConnectPermission,
+    #[cfg(target_os = "android")]
+    RefreshPermissions,
     Connect(Peripheral),
     Disconnect(Peripheral),
     DiscoverGattServices(Peripheral),
@@ -193,19 +195,15 @@ impl BleService {
             let _ = event_proxy.send_event(ui::Event::SessionFailed(reason));
         })?;
 
-        // Send session capabilities and permissions to UI
-        let supports_scanning = session.supports_scanning();
-        let supports_select_peripheral = session.supports_select_peripheral();
-
-        let has_scan_permission = session.has_scan_permission();
-        let has_connect_permission = session.has_connect_permission();
-
-        let _ = event_proxy.send_event(crate::ui::Event::SessionInfo {
-            supports_scanning,
-            supports_select_peripheral,
-            has_scan_permission,
-            has_connect_permission,
-        });
+        let send_session_info = || {
+            let _ = event_proxy.send_event(ui::Event::SessionInfo {
+                supports_scanning: session.supports_scanning(),
+                supports_select_peripheral: session.supports_select_peripheral(),
+                has_scan_permission: session.has_scan_permission(),
+                has_connect_permission: session.has_connect_permission(),
+            });
+        };
+        send_session_info();
 
         //let scanner = session.start_scanning(filter)
         //let scanner = bluetooth_scanner_new(runtime, session);
@@ -276,49 +274,32 @@ impl BleService {
                             }
                         }
                         BleRequest::SelectDevice => {
-                            match state {
-                                State::Idle => {
-                                    if session.supports_select_peripheral() {
-                                        debug!("Starting device selection...");
-                                        let filter = session::Filter::new();
-                                        // Note: This will show the companion device chooser
-                                        match session.select_peripheral(filter).await {
-                                            Ok(_) => {
-                                                // Device selection started successfully
-                                                // The actual result will come via events
-                                            }
-                                            Err(err) => {
-                                                let _ =
-                                                    event_proxy.send_event(ui::Event::ShowText(
-                                                        Level::Warn,
-                                                        format!("Device selection: {:#?}", err),
-                                                    ));
-                                            }
-                                        }
-                                    } else {
-                                        let _ = event_proxy.send_event(ui::Event::ShowText(
-                                            Level::Warn,
-                                            "Device selection not supported on this platform"
-                                                .to_string(),
+                            if state != State::Idle {
+                                let _ = event_proxy.send_event(ui::Event::SelectionFailed(
+                                    "Bluetooth is busy".to_string(),
+                                ));
+                            } else {
+                                match session.select_peripheral(session::Filter::new()).await {
+                                    Ok(()) => {
+                                        #[cfg(feature = "android-test")]
+                                        info!("BLUEY_TEST selection-requested");
+                                    }
+                                    Err(err) => {
+                                        let _ = event_proxy.send_event(ui::Event::SelectionFailed(
+                                            err.to_string(),
                                         ));
                                     }
                                 }
-                                _ => {
-                                    error!("Can only start device selection when idle");
-                                }
                             }
                         }
-                        BleRequest::RequestScanConnectPermission => {
+                        #[cfg(target_os = "android")]
+                        BleRequest::RefreshPermissions => send_session_info(),
+                        BleRequest::RequestScanConnectPermission
+                        | BleRequest::RequestConnectPermission => {
                             #[cfg(target_os = "android")]
                             {
                                 use jni::objects::JObject;
                                 use jni::refs::Global;
-                                //debug!("Permission request requested - not implemented yet");
-                                let _ = event_proxy.send_event(ui::Event::ShowText(
-                                    Level::Info,
-                                    "Permission request functionality not implemented yet"
-                                        .to_string(),
-                                ));
                                 let vm = JavaVM::singleton().unwrap();
                                 let result =
                                     vm.attach_current_thread(|env| -> jni::errors::Result<_> {
@@ -330,12 +311,15 @@ impl BleService {
                                             env.as_cast_raw::<Global<JObject>>(&activity)?
                                         };
 
-                                        let value = env.call_method(
-                                            &activity,
-                                            jni_str!("requestBluetoothScanConnectPermission"),
-                                            jni_sig!("()V"),
-                                            &[],
-                                        )?;
+                                        let method = if matches!(
+                                            req,
+                                            BleRequest::RequestConnectPermission
+                                        ) {
+                                            jni_str!("requestBluetoothConnectPermission")
+                                        } else {
+                                            jni_str!("requestBluetoothScanConnectPermission")
+                                        };
+                                        env.call_method(&activity, method, jni_sig!("()V"), &[])?;
                                         Ok(())
                                     });
                                 if let Err(err) = result {

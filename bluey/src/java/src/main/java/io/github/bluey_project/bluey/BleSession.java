@@ -1,6 +1,5 @@
 package io.github.bluey_project.bluey;
 
-import io.github.jni_rs.jbindgen.RustName;
 import android.annotation.SuppressLint;
 import android.app.Activity;
 import android.bluetooth.BluetoothAdapter;
@@ -31,7 +30,6 @@ import android.os.ParcelUuid;
 import android.util.Log;
 import android.content.pm.PackageManager;
 
-import androidx.annotation.RequiresPermission;
 import androidx.core.content.ContextCompat;
 import android.Manifest;
 
@@ -42,6 +40,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.UUID;
 import java.util.WeakHashMap;
+import java.util.concurrent.atomic.AtomicReference;
 
 
 // NB usefull references:
@@ -58,9 +57,10 @@ public class BleSession /*implements Closeable*/ {
     private BluetoothManager manager = null;
     private BluetoothAdapter adapter = null;
 
-    // We only support a single session scanning at a time. This way we can simply
-    // forward any companion responses to this session.
-    private static BleSession scannerSession = null;
+    // The Activity forwards a single outstanding chooser result, independently
+    // of any BluetoothLeScanner callbacks.
+    private static final AtomicReference<BleSession> pendingSelection = new AtomicReference<>();
+    private static volatile BleSession scannerSession = null;
     BluetoothLeScanner scanner = null;
 
     private WeakHashMap<BluetoothDevice, Long> deviceHandles = new WeakHashMap<BluetoothDevice, Long>();
@@ -128,13 +128,13 @@ public class BleSession /*implements Closeable*/ {
 
     // Since the native session is constructed after this BleSession the handle is
     // associated after construction...
-    public void setNativeSessionHandle(long sessionHandle) {
+    public synchronized void setNativeSessionHandle(long sessionHandle) {
         this.sessionHandle = sessionHandle;
 
         // If necessary we could effectively consider this like a destructor,
         // since we're being explicitly disconnected from the native session
         if (sessionHandle == 0) {
-
+            pendingSelection.compareAndSet(this, null);
         }
     }
     public long getNativeSessionHandle() {
@@ -150,96 +150,74 @@ public class BleSession /*implements Closeable*/ {
         return new BleDevice(device, nativeHandle);
     }
 
-    //@RequiresApi(api = Build.VERSION_CODES.O)
     private void startScanViaCompanionAPI() {
-        if (BleSession.scannerSession != null) {
-            Log.d("BleSession", "Cannot scan from multiple bluetooth sessions in parallel");
-            throw new IllegalStateException("Cannot scan from multiple bluetooth sessions in parallel");
-        }
-
-        CompanionDeviceManager deviceManager =
-                (CompanionDeviceManager) this.activity.get().getSystemService(
-                        Context.COMPANION_DEVICE_SERVICE
-                );
-        Log.d("BleSession", "found deviceManager");
-
-        // To skip filtering based on name and supported feature flags,
-        // don't include calls to setNamePattern() and addServiceUuid(),
-        // respectively. This example uses Bluetooth.
-        BluetoothDeviceFilter deviceFilter =
-                new BluetoothDeviceFilter.Builder()
-                        //.setNamePattern(Pattern.compile("My device"))
-
-                        // XXX: we can't use the addServiceUuid API with Android 9 since it will lead to
-                        // null pointer exceptions in the companion device manager:
-                        // https://code.yawk.at/android/android-9.0.0_r35/android/companion/BluetoothDeviceFilterUtils.java:84
-
-                        //.addServiceUuid(
-                        //        new ParcelUuid(new UUID(0x0000180d, 0x0)),
-                        //        new ParcelUuid(new UUID(0x0000ffff, 0x0)) // Mask
-                        //)
-
-                        .build();
-        Log.d("BleSession", "built device filter");
-
-        // The argument provided in setSingleDevice() determines whether a single
-        // device name or a list of device names is presented to the user as
-        // pairing options.
-        AssociationRequest pairingRequest = new AssociationRequest.Builder()
-                .addDeviceFilter(deviceFilter)
+        CompanionDeviceManager manager = activity.get().getSystemService(CompanionDeviceManager.class);
+        AssociationRequest request = new AssociationRequest.Builder()
+                .addDeviceFilter(new BluetoothDeviceFilter.Builder().build())
                 .setSingleDevice(false)
                 .build();
-        Log.d("BleSession", "built association request");
 
-        BleSession.scannerSession = this;
+        manager.associate(request, new CompanionDeviceManager.Callback() {
+            private boolean launched;
 
-        Log.d("BleSession", "Calling deviceManager.associate()...");
-        // When the app tries to pair with the Bluetooth device, show the
-        // appropriate pairing request dialog to the user.
-        deviceManager.associate(pairingRequest,
-                new CompanionDeviceManager.Callback() {
-                    @Override
-                    public void onDeviceFound(IntentSender chooserLauncher) {
-                        try {
-                            Log.d("BleSession", "Sending chooser intent");
-                            activity.get().startIntentSenderForResult(chooserLauncher,
-                                    COMPANION_CHOOSER_REQUEST_CODE, null, 0, 0, 0);
-                        } catch (IntentSender.SendIntentException e) {
-                            Log.d("BleSession", "Failed to send chooser intent");
-                            // failed to send the intent
-                        }
-                    }
-
-                    @Override
-                    public void onFailure(CharSequence error) {
-                        Log.d("BleSession", "Failed to find companion device");
-                        BleSession.scannerSession = null;
-                        // handle failure to find the companion device
-                    }
-                }, null);
-    }
-
-    @RequiresPermission(Manifest.permission.BLUETOOTH_CONNECT)
-    public static void onCompanionChooserResult(int resultCode, Intent data) {
-        BluetoothDevice device = data.getParcelableExtra(
-                CompanionDeviceManager.EXTRA_DEVICE
-        );
-
-        if (device != null) {
-            Log.d("BleSession", "BLE: Found device!");
-            if (BleSession.scannerSession != null) {
-                BleSession session = BleSession.scannerSession;
-                BleSession.scannerSession = null;
-                long nativeSession = session.getNativeSessionHandle();
-                String address = device.getAddress();
-                String name = device.getName();
-                session.onCompanionDeviceSelect(nativeSession, device, address, name);
-            } else {
-                Log.d("BleSession", "BLE: Got companion result with no active scanner session");
+            @Override
+            public void onDeviceFound(IntentSender chooserLauncher) {
+                if (pendingSelection.get() != BleSession.this) return;
+                try {
+                    activity.get().startIntentSenderForResult(chooserLauncher,
+                            COMPANION_CHOOSER_REQUEST_CODE, null, 0, 0, 0);
+                    launched = true;
+                } catch (IntentSender.SendIntentException | RuntimeException e) {
+                    onFailure(e.toString());
+                }
             }
 
-            //deviceToPair.createBond();
-            // ... Continue interacting with the paired device.
+            @Override
+            public void onFailure(CharSequence error) {
+                // After launch the Activity also receives the outcome, including
+                // rejection. Let its result code distinguish cancellation from failure.
+                if (!launched && pendingSelection.compareAndSet(BleSession.this, null)) {
+                    selectionEnded(false, String.valueOf(error));
+                }
+            }
+        }, null);
+    }
+
+    private synchronized void selectionEnded(boolean cancelled, String reason) {
+        if (sessionHandle != 0) {
+            onCompanionSelectionEnded(sessionHandle, cancelled, reason);
+        }
+    }
+
+    // Forward all results, including cancellation with a null Intent.
+    public static void onCompanionChooserResult(int resultCode, Intent data) {
+        BleSession session = pendingSelection.getAndSet(null);
+        if (session != null) session.handleChooserResult(resultCode, data);
+    }
+
+    @SuppressLint("MissingPermission")
+    private synchronized void handleChooserResult(int resultCode, Intent data) {
+        if (sessionHandle == 0) return;
+        if (resultCode == Activity.RESULT_CANCELED ||
+                resultCode == CompanionDeviceManager.RESULT_USER_REJECTED) {
+            selectionEnded(true, "");
+            return;
+        }
+        if (resultCode != Activity.RESULT_OK || data == null) {
+            selectionEnded(false, "Device picker returned result " + resultCode);
+            return;
+        }
+        try {
+            BluetoothDevice device = data.getParcelableExtra(CompanionDeviceManager.EXTRA_DEVICE);
+            if (device == null) {
+                selectionEnded(false, "Missing device in picker result");
+                return;
+            }
+            String address = device.getAddress();
+            String name = device.getName();
+            onCompanionDeviceSelect(sessionHandle, device, address, name != null ? name : address);
+        } catch (SecurityException e) {
+            selectionEnded(false, "Bluetooth connect permission is required");
         }
     }
 
@@ -250,7 +228,7 @@ public class BleSession /*implements Closeable*/ {
     // This method has been inlined into startScanning() - removed to avoid confusion
 
     public void scannerConfigReset() throws Exception {
-        if (BleSession.scannerSession != null) {
+        if (BleSession.scannerSession != null || pendingSelection.get() != null) {
             throw new Exception("Can't change scanner config while scanning");
         }
         scannerSettingsBuilder = new ScanSettings.Builder();
@@ -304,7 +282,7 @@ public class BleSession /*implements Closeable*/ {
             Log.d("BleSession", "scanning not on main UI thread");
         }
 
-        if (BleSession.scannerSession != null) {
+        if (BleSession.scannerSession != null || pendingSelection.get() != null) {
             Log.d("BleSession", "Cannot scan from multiple bluetooth sessions in parallel");
             return SCAN_STATUS_ALREADY_SCANNING;
         }
@@ -366,10 +344,14 @@ public class BleSession /*implements Closeable*/ {
             return SELECT_DEVICE_STATUS_UNSUPPORTED;
         }
 
+        if (scannerSession != null || !pendingSelection.compareAndSet(null, this)) {
+            return SELECT_DEVICE_STATUS_ERROR;
+        }
         try {
             startScanViaCompanionAPI();
             return SELECT_DEVICE_STATUS_SUCCESS;
         } catch (Exception e) {
+            pendingSelection.compareAndSet(this, null);
             Log.e("BleSession", "Error starting device selection", e);
             return SELECT_DEVICE_STATUS_ERROR;
         }
@@ -665,6 +647,7 @@ public class BleSession /*implements Closeable*/ {
         device.clearGattState();
     }
 
+    private native void onCompanionSelectionEnded(long sessionHandle, boolean cancelled, String reason);
     private native void onCompanionDeviceSelect(long sessionHandle, BluetoothDevice device, String address, String name);
     private native void onScanResult(long sessionHandle, int callbackType, ScanResult result, String address);
     private native void onDeviceConnectionStateChange(long sessionHandle, long deviceHandle, boolean connected, int status);

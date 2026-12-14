@@ -11,7 +11,6 @@ import androidx.core.view.WindowInsetsControllerCompat;
 import com.google.androidgamesdk.GameActivity;
 
 import android.Manifest;
-import android.app.Activity;
 import android.content.Intent;
 import android.os.Bundle;
 import android.content.pm.PackageManager;
@@ -24,7 +23,7 @@ import android.util.Log;
 
 import java.util.Objects;
 
-import co.bluey.BleSession;
+import io.github.bluey_project.bluey.BleSession;
 
 public class MainActivity extends GameActivity {
     private static final int BLUETOOTH_SCAN_CONNECT_PERMISSION_REQUEST_CODE = 1001;
@@ -103,13 +102,7 @@ public class MainActivity extends GameActivity {
     @Override
     protected void onActivityResult(int requestCode, int resultCode, Intent data) {
         if (requestCode == BleSession.COMPANION_CHOOSER_REQUEST_CODE) {
-            if (resultCode == Activity.RESULT_OK && data != null) {
-                try {
-                    BleSession.onCompanionChooserResult(resultCode, data);
-                } catch (SecurityException e) {
-                    Log.w("MainActivity", "Cannot read the selected device without BLUETOOTH_CONNECT", e);
-                }
-            }
+            BleSession.onCompanionChooserResult(resultCode, data);
         } else {
             super.onActivityResult(requestCode, resultCode, data);
         }

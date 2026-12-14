@@ -8,6 +8,9 @@ android {
     compileSdk = 36
     ndkVersion = "29.0.14206865"
 
+    // Compile the same companion callbacks that the Rust backend registers.
+    sourceSets.main.java.srcDir '../../bluey/src/java/src/main/java'
+
     // Keep the emulator's instrumented native library and APK out of regular builds.
     if (project.hasProperty("blueyTestDir")) {
         def testDir = file(project.property("blueyTestDir"))
@@ -47,8 +50,5 @@ dependencies {
 
     // To use the Games Activity library
     implementation "androidx.games:games-activity:4.4.0"
-
-    implementation(name:'bluey-debug', ext:'aar')
-    //implementation 'co.bluey:android-bluey'
 }
 

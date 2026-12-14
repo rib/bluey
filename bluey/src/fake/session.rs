@@ -53,7 +53,7 @@ impl BackendSession for FakeSession {
         todo!();
     }
 
-    async fn select_peripheral(&self, filter: &Filter) -> Result<PeripheralHandle> {
+    async fn select_peripheral(&self, filter: &Filter) -> Result<()> {
         Err(Error::Unsupported)
     }
 

@@ -2,15 +2,15 @@
 mod support;
 
 use anyhow::Result;
-use support::{App, bumble::with_heart_rate, run};
+use support::{App, Permissions, bumble::with_heart_rate, run};
 
 #[tokio::test]
 #[ignore = "requires Android SDK, NDK and an x86_64 emulator"]
 async fn scan_and_stop() -> Result<()> {
-    run("scan_and_stop", async |app| {
+    run("scan_and_stop", Permissions::All, async |app| {
         app.control("scan").await?;
         app.screenshot("idle").await?;
-        app.tap("scan").await?;
+        app.first_tap("scan").await?;
         // The UI changes optimistically. Wait for both worker and UI.
         app.event("started").await?;
         app.control("stop").await?;
@@ -50,8 +50,8 @@ async fn read_battery(app: &mut App, read_number: usize) -> Result<()> {
 #[tokio::test]
 #[ignore = "requires Android SDK, NDK, x86_64 emulator with Netsim and uv"]
 async fn bumble_gatt() -> Result<()> {
-    run("bumble_gatt", async |app| {
-        app.tap("scan").await?;
+    run("bumble_gatt", Permissions::All, async |app| {
+        app.first_tap("scan").await?;
         app.event("started").await?;
         with_heart_rate(app, async |app| {
             app.control(&format!("connect:{ADDRESS}")).await?;
@@ -89,6 +89,39 @@ async fn bumble_gatt() -> Result<()> {
         app.link(&format!("disconnected {ADDRESS} None")).await?;
         app.control("scan").await?;
         Ok(())
+    })
+    .await
+}
+
+#[tokio::test]
+#[ignore = "requires Android Companion Device Manager, Netsim and uv"]
+async fn bumble_companion() -> Result<()> {
+    run("bumble_companion", Permissions::ConnectOnly, async |app| {
+        app.control("select").await?;
+        app.control("request-scan").await?;
+        app.screenshot("connect-only").await?;
+        with_heart_rate(app, async |app| {
+            // Decline once, then reuse the same session and picker.
+            app.first_tap("select").await?;
+            app.event("selection-requested").await?;
+            app.choose_companion(None).await?;
+            app.event("selection-cancelled").await?;
+            app.control("select").await?;
+            app.screenshot("cancelled").await?;
+
+            app.tap("select").await?;
+            app.occurrences("selection-requested", 2).await?;
+            app.choose_companion(Some("Bluey HRM")).await?;
+            app.event(&format!("selected {ADDRESS}")).await?;
+            app.control(&format!("connect:{ADDRESS}")).await?;
+            app.screenshot("selected").await?;
+            connect(app).await?;
+            read_battery(app, 1).await?;
+            app.screenshot("battery").await
+        })
+        .await?;
+        app.link(&format!("disconnected {ADDRESS} None")).await?;
+        app.verify_companion().await
     })
     .await
 }

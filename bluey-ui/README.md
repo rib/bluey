@@ -40,36 +40,22 @@ run `./gradlew installDebug`.
 ## Emulator test
 
 See [android-test-app](../android-test-app/README.md) to build and run the
-scan and Bumble GATT tests on a headless Android emulator.
+scan, Bumble GATT and Companion picker tests on a headless Android emulator.
 
 ## Permissions
 
-Bluey-UI doesn't currently have support for requesting permissions
-on Android which means that by default
-when the application is first installed it won't have the required
-location permissions to be able to start scanning for peripherals.
-_(On Android bluetooth scanning is associated with fine location
-permissions since it's theoretically possible to infer location
-information from bluetooth devices found while scanning)_
+Use **Select Device** to pick a device through Android's Companion Device
+Manager. If prompted, allow connections first. On the tested Android 16
+emulator this works without granting scan or location permissions to Bluey-UI.
+Cancelling the picker returns to the device list. Select **Connect** next to
+the chosen device to browse its services.
 
-For now it's necessary to go to the app info page for bluey-ui
-after you first install it and manually toggle on the location
-permission.
+For direct scanning, use **Request scan permission**. The app requests
+Bluetooth scan and connect permissions. If your device requires location
+access for scanning, enable it in Android settings.
 
-For reference, the Android backend for Bluey also supports discovering
-peripherals via the Companion API which does not require location
-permissions, and bluey-ui can be tweaked to use this but it's
-currently not conveniently configurable, e.g. via a feature.
+## Android Java support
 
-# Updating app/libs/bluey-debug.aar
-
-The app and Rust JNI bindings use the `co.bluey` classes in the bundled
-AAR. The current Java sources use `io.github.bluey_project.bluey`. Update
-the app imports and JNI class names to match before replacing the AAR.
-Once the packages match, rebuild and copy it with these commands.
-
-```
-cd ../bluey/src/java
-./gradlew build
-cp build/outputs/aar/bluey-debug.aar ../../../bluey-ui/app/libs/
-```
+Gradle compiles the Java sources under `../bluey/src/java/src/main/java`
+directly. Rebuild both the Rust library and the APK after JNI changes.
+The old `co.bluey` AAR is incompatible with the current callbacks.

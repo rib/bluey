@@ -81,7 +81,7 @@ fn log_to_page(message: &str) {
     log_element.set_text_content(Some(&format!("{}{}", current_content, log_line)));
 
     // Auto-scroll to bottom
-    log_element.set_scroll_top(log_element.scroll_height());
+    log_element.set_scroll_top(log_element.scroll_height().into());
 }
 
 async fn start_hrm_test() -> Result<(), JsValue> {
@@ -113,11 +113,30 @@ async fn start_hrm_test() -> Result<(), JsValue> {
 
     // Select peripheral (this will show the browser's device selection dialog)
     // Web Bluetooth will only show devices that advertise the heart rate service
-    let peripheral = session.select_peripheral(filter).await.map_err(|e| {
+    let selections = session
+        .events()
+        .map_err(|e| JsValue::from_str(&e.to_string()))?;
+    session.select_peripheral(filter).await.map_err(|e| {
         let error_msg = format!("Failed to select peripheral: {:?}", e);
         log_to_page(&format!("❌ {}", error_msg));
         JsValue::from_str(&error_msg)
     })?;
+
+    pin_mut!(selections);
+    let peripheral = loop {
+        match selections.next().await {
+            Some(bluey::Event::PeripheralSelected { peripheral, .. }) => break peripheral,
+            Some(bluey::Event::PeripheralSelectionCancelled) => {
+                log_to_page("Device selection cancelled");
+                return Ok(());
+            }
+            Some(bluey::Event::PeripheralSelectionFailed { reason, .. }) => {
+                return Err(JsValue::from_str(&reason));
+            }
+            Some(_) => continue,
+            None => return Err(JsValue::from_str("Session ended during device selection")),
+        }
+    };
 
     log_to_page(&format!("✅ Selected device: {}", peripheral.address()));
     test_state.borrow_mut().hr_monitor = Some(peripheral.clone());

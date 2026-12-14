@@ -266,6 +266,13 @@ pub(crate) enum BackendEvent {
     PeripheralFound {
         peripheral_handle: PeripheralHandle,
     },
+    PeripheralSelectionCancelled,
+    PeripheralSelectionFailed {
+        reason: String,
+    },
+    PeripheralSelected {
+        peripheral_handle: PeripheralHandle,
+    },
     PeripheralPropertySet {
         peripheral_handle: PeripheralHandle,
         property: BackendPeripheralProperty,
@@ -361,6 +368,21 @@ pub enum Event {
         peripheral: Peripheral,
         address: Address,
         name: String,
+    },
+
+    /// The user dismissed the device picker without choosing a device.
+    PeripheralSelectionCancelled,
+    /// A previously accepted device selection request failed.
+    #[non_exhaustive]
+    PeripheralSelectionFailed {
+        reason: String,
+    },
+
+    /// A device was chosen through [`session::Session::select_peripheral`].
+    /// Emitted even if the peripheral was previously discovered.
+    #[non_exhaustive]
+    PeripheralSelected {
+        peripheral: Peripheral,
     },
 
     #[non_exhaustive]

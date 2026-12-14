@@ -75,11 +75,11 @@ static REGISTER_NATIVE_METHODS: Once = Once::new();
 
 const ANDROID_BLE_DEVICE_CLASS_NAME: &JNIStr = jni_str!("android.bluetooth.BluetoothDevice");
 
-const BLE_SESSION_CLASS_NAME: &JNIStr = jni_str!("co.bluey.BleSession");
-const BLE_DEVICE_CLASS_NAME: &JNIStr = jni_str!("co.bluey.BleDevice");
+const BLE_SESSION_CLASS_NAME: &JNIStr = jni_str!("io.github.bluey_project.bluey.BleSession");
+const BLE_DEVICE_CLASS_NAME: &JNIStr = jni_str!("io.github.bluey_project.bluey.BleDevice");
 
-jni::bind_java_type! { BleDevice => "co.bluey.BleDevice" }
-jni::bind_java_type! {  BleSession => "co.bluey.BleSession" }
+jni::bind_java_type! { BleDevice => "io.github.bluey_project.bluey.BleDevice" }
+jni::bind_java_type! {  BleSession => "io.github.bluey_project.bluey.BleSession" }
 
 jni::bind_java_type! { ABluetoothGattService => "android.bluetooth.BluetoothGattService" }
 jni::bind_java_type! { ABluetoothGattDescriptor => "android.bluetooth.BluetoothGattDescriptor" }
@@ -90,8 +90,8 @@ macro_rules! bluey_sig {
         jni::jni_sig! {
             type_map {
                 unsafe AndroidSessionHandle => jlong,
-                BleDevice => "co.bluey.BleDevice",
-                BleSession => "co.bluey.BleSession",
+                BleDevice => "io.github.bluey_project.bluey.BleDevice",
+                BleSession => "io.github.bluey_project.bluey.BleSession",
                 ABluetoothGattService => "android.bluetooth.BluetoothGattService",
                 ABluetoothGattDescriptor => "android.bluetooth.BluetoothGattDescriptor",
                 ABluetoothGattCharacteristic => "android.bluetooth.BluetoothGattCharacteristic",
@@ -697,6 +697,29 @@ fn resolve_method_id<'sig, 'sig_args>(
 struct BleSessionNative;
 
 impl BleSessionNative {
+    extern "system" fn on_companion_selection_ended<'caller>(
+        mut unowned_env: EnvUnowned<'caller>, _session: JObject<'caller>,
+        session_handle: AndroidSessionHandle, cancelled: jboolean, reason: JString<'caller>,
+    ) {
+        unowned_env
+            .with_env(|_| -> jni::errors::Result<()> {
+                if let Some(session) =
+                    unsafe { IntoJHandle::clone_from_weak_handle(session_handle) }
+                {
+                    let event = if cancelled {
+                        BackendEvent::PeripheralSelectionCancelled
+                    } else {
+                        BackendEvent::PeripheralSelectionFailed {
+                            reason: reason.to_string(),
+                        }
+                    };
+                    let _ = session.backend_bus.send(event);
+                }
+                Ok(())
+            })
+            .resolve::<jni::errors::ThrowRuntimeExAndDefault>()
+    }
+
     /// Whenever the user selects a device via the Companion API chooser UI then this callback is
     /// called to notify us of the selected device...
     #[named]
@@ -711,30 +734,21 @@ impl BleSessionNative {
     ) {
         debug!("Notify companion device, handle = {:?}", session_handle);
         unowned_env
-            .with_env(|env| -> jni::errors::Result<()> {
-                let result = if let Some(session) =
+            .with_env(|_| -> jni::errors::Result<()> {
+                if let Some(session) =
                     unsafe { IntoJHandle::clone_from_weak_handle(session_handle) }
                 {
-                    (|| -> Result<()> {
-                        // Like a try{} block since the JNI func doesn't return Result
-
-                        let address = address.to_string();
-                        let name = name.to_string();
-
-                        let _peripheral_handle =
-                            session.declare_peripheral(Address::String(address), name)?;
-
-                        Ok(())
-                    })() // call closure to catch Result
-                } else {
-                    Err(Error::Other(anyhow!(
-                        "Java callback failed to get native session from handle"
-                    )))
-                };
-
-                if let Err(err) = result {
-                    error!("Failed to handle companion device notification: {}", err);
-                    env.throw(format!("{err}"));
+                    let event = match session
+                        .declare_peripheral(Address::String(address.to_string()), name.to_string())
+                    {
+                        Ok(peripheral_handle) => {
+                            BackendEvent::PeripheralSelected { peripheral_handle }
+                        }
+                        Err(err) => BackendEvent::PeripheralSelectionFailed {
+                            reason: err.to_string(),
+                        },
+                    };
+                    let _ = session.backend_bus.send(event);
                 }
                 Ok(())
             })
@@ -1182,7 +1196,7 @@ impl BleSessionNative {
                     type_map {
                         unsafe AndroidSessionHandle => jlong,
                     },
-                    java_type = "co.bluey.BleSession",
+                    java_type = "io.github.bluey_project.bluey.BleSession",
                     $($tt)*
                 }
             };
@@ -1191,6 +1205,10 @@ impl BleSessionNative {
             env.register_native_methods(
                 session_class,
                 &[
+                    session_native_method! {
+                        raw fn on_companion_selection_ended(session_handle: AndroidSessionHandle, cancelled: jboolean, reason: JString),
+                        fn = BleSessionNative::on_companion_selection_ended,
+                    },
                     session_native_method! {
                         raw fn on_companion_device_select(session_handle: AndroidSessionHandle, device: android.bluetooth.BluetoothDevice, address: JString, name: JString),
                         fn = BleSessionNative::on_companion_device_select,
@@ -3328,7 +3346,7 @@ impl BackendSession for AndroidSession {
         })
     }
 
-    async fn select_peripheral(&self, filter: &Filter) -> Result<PeripheralHandle> {
+    async fn select_peripheral(&self, filter: &Filter) -> Result<()> {
         debug!("BLE: backend: select_peripheral");
         let vm = self.jvm.clone();
         let status: std::result::Result<i32, jni::errors::Error> =
@@ -3346,24 +3364,17 @@ impl BackendSession for AndroidSession {
             });
 
         match status {
-            Ok(SELECT_DEVICE_STATUS_SUCCESS) => {
-                // The device selection process has started asynchronously
-                // The actual device will be delivered via the companion callback
-                // For now, return an error indicating this is an async process
-                Err(Error::Other(anyhow!("Device selection started - result will be delivered asynchronously via companion callback")))
-            },
-            Ok(SELECT_DEVICE_STATUS_UNSUPPORTED) => {
-                Err(Error::Other(anyhow!("Device selection not supported on this Android version or companion API not configured")))
-            },
+            Ok(SELECT_DEVICE_STATUS_SUCCESS) => Ok(()),
+            Ok(SELECT_DEVICE_STATUS_UNSUPPORTED) => Err(Error::Unsupported),
             Ok(SELECT_DEVICE_STATUS_ERROR) => {
                 Err(Error::Other(anyhow!("Error starting device selection")))
-            },
-            Ok(status) => {
-                Err(Error::Other(anyhow!("Unknown select device status: {}", status)))
-            },
-            Err(e) => {
-                Err(Error::Other(anyhow!("JNI error during device selection: {}", e)))
             }
+            Ok(status) => Err(Error::Other(anyhow!(
+                "Unknown select device status: {status}"
+            ))),
+            Err(e) => Err(Error::Other(anyhow!(
+                "JNI error during device selection: {e}"
+            ))),
         }
     }
 

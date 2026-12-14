@@ -45,9 +45,24 @@ This is the state that can be discovered while scanning for peripherals (without
 | Service Data | ✓ |   |
 | Manufacturer Data | ✓ | ✓ |
 
-On Android Bluey optionally supports using the Companion API to select a peripheral instead of scanning.
-Although the Companion API hides scanning state from the application this has the advantage of not
-requiring "fine location" permissions on Android.
+## Device selection
+
+Subscribe to `session.events()` before calling `session.select_peripheral(filter).await`.
+The method now returns `Result<()>`. An immediate error means the request
+failed. On Android, success means the Companion Device Manager request has
+started and the user may still be choosing a device.
+
+- `Event::PeripheralSelected { peripheral, .. }` identifies the device, even
+  if the session already knows it.
+- `Event::PeripheralSelectionCancelled` lets the UI return to idle after
+  dismissal without treating it as a failure.
+- `Event::PeripheralSelectionFailed { reason, .. }` reports a failure after
+  the request was accepted.
+
+Android apps must use the updated `io.github.bluey_project.bluey.BleSession`
+and forward **all** chooser activity results to
+`BleSession.onCompanionChooserResult(resultCode, data)`, including cancellations
+with a null intent. See [Bluey-UI's activity](bluey-ui/app/src/main/java/co/bluey/blueyui/MainActivity.java).
 
 
 ## GATT Features

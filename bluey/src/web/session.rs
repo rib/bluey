@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use async_trait::async_trait;
 use dashmap::DashMap;
-use js_sys::{Array, Object, Promise, Uint8Array};
+use js_sys::{DataView, Object, Promise, Uint8Array};
 use wasm_bindgen::prelude::*;
 use wasm_bindgen::{JsCast, JsValue};
 use wasm_bindgen_futures::JsFuture;
@@ -58,6 +58,15 @@ impl From<JsValue> for Error {
     }
 }
 
+fn read_bytes(value: DataView) -> Vec<u8> {
+    Uint8Array::new_with_byte_offset_and_length(
+        &value.buffer(),
+        value.byte_offset() as u32,
+        value.byte_length() as u32,
+    )
+    .to_vec()
+}
+
 impl WebSession {
     pub fn new(
         config: &SessionConfig<'_>, backend_bus: tokio::sync::mpsc::UnboundedSender<BackendEvent>,
@@ -99,6 +108,11 @@ impl BackendSession for WebSession {
         false // Web platform doesn't support scanning
     }
 
+    fn has_connect_permission(&self) -> bool {
+        // The browser grants access to each device via the picker.
+        true
+    }
+
     async fn start_scanning(&self, filter: &Filter) -> Result<()> {
         Err(Error::Unsupported)
     }
@@ -106,23 +120,26 @@ impl BackendSession for WebSession {
         Err(Error::Unsupported)
     }
 
-    async fn select_peripheral(&self, filter: &Filter) -> Result<PeripheralHandle> {
+    async fn select_peripheral(&self, filter: &Filter) -> Result<()> {
         let bluetooth = Self::get_bluetooth_api()?;
 
-        let filters = Array::new();
-        for uuid in &filter.service_uuids {
-            let mut scan_filter = BluetoothLeScanFilterInit::new();
-            scan_filter.services(&Array::of1(&JsValue::from(uuid.to_string())));
-            filters.push(&scan_filter.into());
+        let options = RequestDeviceOptions::new();
+        if filter.service_uuids.is_empty() {
+            options.set_accept_all_devices(true);
+        } else {
+            let filters = filter
+                .service_uuids
+                .iter()
+                .map(|uuid| {
+                    let scan_filter = BluetoothLeScanFilterInit::new();
+                    scan_filter.set_services(&[uuid.to_string().into()]);
+                    scan_filter
+                })
+                .collect::<Vec<_>>();
+            options.set_filters(&filters);
         }
 
-        let mut options = RequestDeviceOptions::new();
-        options.filters(&filters);
-
-        let device_promise = bluetooth.request_device(&options);
-        let device_js = JsFuture::from(device_promise).await?;
-        let device: BluetoothDevice = device_js.into();
-
+        let device = JsFuture::from(bluetooth.request_device(&options)).await?;
         let id = device.id();
         let name = device.name();
 
@@ -185,7 +202,11 @@ impl BackendSession for WebSession {
                 });
         }
 
-        Ok(peripheral_handle)
+        let _ = self
+            .inner
+            .backend_bus
+            .send(BackendEvent::PeripheralSelected { peripheral_handle });
+        Ok(())
     }
 
     fn declare_peripheral(&self, address: Address, name: String) -> Result<PeripheralHandle> {
@@ -280,21 +301,11 @@ impl BackendSession for WebSession {
                 .clone()
         };
 
-        let services_promise = if let Some(uuids) = &of_interest_hint {
-            if uuids.len() == 1 {
-                server.get_primary_service_with_str(&uuids[0].to_string())
-            } else {
-                server.get_primary_services()
-            }
-        } else {
-            server.get_primary_services()
+        let services = match of_interest_hint.as_deref() {
+            Some([uuid]) => server.get_primary_services_with_str(&uuid.to_string()),
+            _ => server.get_primary_services(),
         };
-
-        let services_js = JsFuture::from(services_promise).await?;
-
-        if of_interest_hint.is_some() && of_interest_hint.as_ref().unwrap().len() == 1 {
-            // Single service returned
-            let service: BluetoothRemoteGattService = services_js.into();
+        for service in JsFuture::from(services).await?.iter() {
             let service_handle = ServiceHandle(
                 self.inner
                     .next_service_handle
@@ -313,32 +324,6 @@ impl BackendSession for WebSession {
                 service_handle,
                 uuid,
             });
-        } else {
-            // Multiple services returned as array
-            let services_array: js_sys::Array = services_js.into();
-
-            for i in 0..services_array.length() {
-                let service_js = services_array.get(i);
-                let service: BluetoothRemoteGattService = service_js.into();
-                let service_handle = ServiceHandle(
-                    self.inner
-                        .next_service_handle
-                        .fetch_add(1, Ordering::SeqCst),
-                );
-
-                let uuid_str = service.uuid();
-                let uuid = Uuid::parse_str(&uuid_str).unwrap_or_default();
-
-                if let Some(mut device_ref) = self.inner.devices.get_mut(&peripheral_handle) {
-                    device_ref.services.insert(service_handle, service);
-                }
-
-                let _ = self.inner.backend_bus.send(BackendEvent::GattService {
-                    peripheral_handle,
-                    service_handle,
-                    uuid,
-                });
-            }
         }
 
         let _ = self
@@ -381,12 +366,7 @@ impl BackendSession for WebSession {
             .clone();
 
         let characteristics_promise = service.get_characteristics();
-        let characteristics_js = JsFuture::from(characteristics_promise).await?;
-        let characteristics_array: js_sys::Array = characteristics_js.into();
-
-        for i in 0..characteristics_array.length() {
-            let characteristic_js = characteristics_array.get(i);
-            let characteristic: BluetoothRemoteGattCharacteristic = characteristic_js.into();
+        for characteristic in JsFuture::from(characteristics_promise).await?.iter() {
             let characteristic_handle = CharacteristicHandle(
                 self.inner
                     .next_characteristic_handle
@@ -482,13 +462,7 @@ impl BackendSession for WebSession {
         let read_promise = characteristic.read_value();
         let value_js = JsFuture::from(read_promise).await?;
 
-        // Convert ArrayBuffer to Vec<u8>
-        let array_buffer: js_sys::ArrayBuffer = value_js.into();
-        let uint8_array = js_sys::Uint8Array::new(&array_buffer);
-        let mut buffer = vec![0u8; uint8_array.length() as usize];
-        uint8_array.copy_to(&mut buffer);
-
-        Ok(buffer)
+        Ok(read_bytes(value_js))
     }
 
     async fn gatt_characteristic_write(
@@ -510,14 +484,14 @@ impl BackendSession for WebSession {
 
         let write_promise = match write_type {
             WriteType::WithResponse => {
-                characteristic.write_value_with_response_with_u8_array(&mut data_slice)
+                characteristic.write_value_with_response_with_u8_slice(&mut data_slice)
             }
             WriteType::WithoutResponse => {
-                characteristic.write_value_without_response_with_u8_array(&mut data_slice)
+                characteristic.write_value_without_response_with_u8_slice(&mut data_slice)
             }
         };
 
-        JsFuture::from(write_promise).await?;
+        JsFuture::from(write_promise?).await?;
         Ok(())
     }
 
@@ -720,10 +694,7 @@ impl BackendSession for WebSession {
 
                             match wasm_bindgen_futures::JsFuture::from(read_promise).await {
                                 Ok(value_js) => {
-                                    let array_buffer: js_sys::ArrayBuffer = value_js.into();
-                                    let uint8_array = js_sys::Uint8Array::new(&array_buffer);
-                                    let mut buffer = vec![0u8; uint8_array.length() as usize];
-                                    uint8_array.copy_to(&mut buffer);
+                                    let buffer = read_bytes(value_js);
 
                                     web_sys::console::log_1(
                                         &format!(
@@ -798,10 +769,7 @@ impl BackendSession for WebSession {
                 let test_read_promise = characteristic.read_value();
                 match JsFuture::from(test_read_promise).await {
                     Ok(value_js) => {
-                        let array_buffer: js_sys::ArrayBuffer = value_js.into();
-                        let uint8_array = js_sys::Uint8Array::new(&array_buffer);
-                        let mut test_buffer = vec![0u8; uint8_array.length() as usize];
-                        uint8_array.copy_to(&mut test_buffer);
+                        let test_buffer = read_bytes(value_js);
                         web_sys::console::log_1(
                             &format!(
                                 "Web backend: Test read successful, {} bytes: {:02x?}",
@@ -866,12 +834,7 @@ impl BackendSession for WebSession {
             .ok_or(Error::InvalidStateReference)?;
 
         let descriptors_promise = characteristic.get_descriptors();
-        let descriptors_js = JsFuture::from(descriptors_promise).await?;
-        let descriptors_array: js_sys::Array = descriptors_js.into();
-
-        for i in 0..descriptors_array.length() {
-            let descriptor_js = descriptors_array.get(i);
-            let descriptor: BluetoothRemoteGattDescriptor = descriptor_js.into();
+        for descriptor in JsFuture::from(descriptors_promise).await?.iter() {
             let descriptor_handle = DescriptorHandle(
                 self.inner
                     .next_descriptor_handle
@@ -924,13 +887,7 @@ impl BackendSession for WebSession {
         let read_promise = descriptor.read_value();
         let value_js = JsFuture::from(read_promise).await?;
 
-        // Convert ArrayBuffer to Vec<u8>
-        let array_buffer: js_sys::ArrayBuffer = value_js.into();
-        let uint8_array = js_sys::Uint8Array::new(&array_buffer);
-        let mut buffer = vec![0u8; uint8_array.length() as usize];
-        uint8_array.copy_to(&mut buffer);
-
-        Ok(buffer)
+        Ok(read_bytes(value_js))
     }
 
     async fn gatt_descriptor_write(
@@ -951,8 +908,8 @@ impl BackendSession for WebSession {
 
         let mut data_slice = data.to_vec();
 
-        let write_promise = descriptor.write_value_with_u8_array(&mut data_slice);
-        JsFuture::from(write_promise).await?;
+        let write_promise = descriptor.write_value_with_u8_slice(&mut data_slice);
+        JsFuture::from(write_promise?).await?;
 
         Ok(())
     }

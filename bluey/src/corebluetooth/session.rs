@@ -176,7 +176,7 @@ impl BackendSession for CoreBluetoothSession {
         Ok(())
     }
 
-    async fn select_peripheral(&self, _filter: &Filter) -> Result<PeripheralHandle> {
+    async fn select_peripheral(&self, _filter: &Filter) -> Result<()> {
         Err(Error::Unsupported)
     }
 
