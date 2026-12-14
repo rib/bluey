@@ -50,7 +50,7 @@ env_logger = "0.9"
 [target.'cfg(target_os = "android")'.dependencies]
 paranoid-android = "0.2"
 android-activity = { version = "0.6.1", features = ["game-activity"] }
-jni = "0.22.4"
+jni = "0.22.5"
 ndk-context = "0.1.1"
 
 [patch.crates-io]

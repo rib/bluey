@@ -302,6 +302,35 @@ test with physical hardware. To this end, it should also be possible to implemen
 common tracing features that make it easy to define fake test peripherals based
 on real device data.
 
+## Android JNI bindings
+
+The Android backend uses [jbindgen](https://github.com/jni-rs/jbindgen) to
+generate Rust methods and native callbacks from `BleSession.java` and
+`BleDevice.java`. The [bindings](bluey/src/android/bindings.rs) are checked
+in so Rust builds don't need to run the generator.
+
+Use `@RustPrimitive(SESSION_HANDLE)` on Java parameters that carry the Rust
+session handle. The generator maps those parameters to `AndroidSessionHandle`
+and leaves device handles as `jlong`. The script reads annotation sources
+from the CLI. Projects compiling the Java sources directly need
+`compileOnly 'io.github.jni-rs:jbindgen-annotations:0.1.0-RC1'` in Gradle.
+
+After changing the Java bridge, regenerate the bindings from the repository
+root with a JDK, rustfmt and Android SDK Platform 36 installed. Set
+`ANDROID_HOME` to the SDK directory.
+
+```sh
+cargo install jbindgen --version 0.2.0 --locked
+bluey/src/android/generate-bindings.sh
+cargo check -p bluey --target aarch64-linux-android
+```
+
+The script checks the installed CLI version by default. To use a local build,
+set `JBINDGEN` to the absolute path of the CLI binary.
+Run `bluey/src/android/generate-bindings.sh --check` to check for changes
+without rewriting the file. The [Android emulator tests](android-test-app/README.md)
+exercise class loading, callback registration and BLE operations.
+
 # Alternatives
 
 ## Btleplug

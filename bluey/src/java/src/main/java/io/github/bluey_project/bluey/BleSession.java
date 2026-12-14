@@ -35,6 +35,9 @@ import android.Manifest;
 
 //import androidx.annotation.RequiresApi;
 
+import io.github.jni_rs.jbindgen.RustPrimitive;
+import io.github.jni_rs.jbindgen.RustSkip;
+
 import java.lang.ref.WeakReference;
 import java.util.ArrayList;
 import java.util.List;
@@ -48,6 +51,7 @@ import java.util.concurrent.atomic.AtomicReference;
 // https://android.googlesource.com/platform/packages/apps/Bluetooth/+/refs/heads/android10-mainline-release/src/com/android/bluetooth/gatt/GattService.java
 
 public class BleSession /*implements Closeable*/ {
+    private static final String SESSION_HANDLE = "crate::android::AndroidSessionHandle";
     private long sessionHandle = 0;
 
     private WeakReference<Activity> activity;
@@ -133,7 +137,7 @@ public class BleSession /*implements Closeable*/ {
 
     // Since the native session is constructed after this BleSession the handle is
     // associated after construction...
-    public synchronized void setNativeSessionHandle(long sessionHandle) {
+    public synchronized void setNativeSessionHandle(@RustPrimitive(SESSION_HANDLE) long sessionHandle) {
         this.sessionHandle = sessionHandle;
 
         // If necessary we could effectively consider this like a destructor,
@@ -143,6 +147,9 @@ public class BleSession /*implements Closeable*/ {
             BlePermissions.detach(this);
         }
     }
+
+    // Rust already owns the handle. RustPrimitive only applies to parameters.
+    @RustSkip
     public long getNativeSessionHandle() {
         return this.sessionHandle;
     }
@@ -279,7 +286,8 @@ public class BleSession /*implements Closeable*/ {
         }
     }
 
-    private native void onPermissionUpdate(long handle, int requested, int state, boolean cancelled);
+    private native void onPermissionUpdate(
+            @RustPrimitive(SESSION_HANDLE) long sessionHandle, int requested, int state, boolean cancelled);
 
     private boolean granted(String permission) {
         Activity host = activity.get();
@@ -689,16 +697,28 @@ public class BleSession /*implements Closeable*/ {
         device.clearGattState();
     }
 
-    private native void onCompanionSelectionEnded(long sessionHandle, boolean cancelled, String reason);
-    private native void onCompanionDeviceSelect(long sessionHandle, BluetoothDevice device, String address, String name);
-    private native void onScanResult(long sessionHandle, int callbackType, ScanResult result, String address);
-    private native void onDeviceConnectionStateChange(long sessionHandle, long deviceHandle, boolean connected, int status);
-    private native void onDeviceBondingStateChange(long sessionHandle, long deviceHandle, int prevState, int newState);
-    private native void onDeviceServicesDiscovered(long sessionHandle, long deviceHandle, int status);
-    private native void onDeviceReadRemoteRssi(long sessionHandle, long deviceHandle, int rssi, int status);
-    private native void onCharacteristicRead(long sessionHandle, long deviceHandle, int characteristicInstanceId, byte[] value, int status);
-    private native void onCharacteristicWrite(long sessionHandle, long deviceHandle, int characteristicInstanceId, int status);
-    private native void onCharacteristicChanged(long sessionHandle, long deviceHandle, int serviceInstanceId, int characteristicInstanceId, byte[] value);
-    private native void onDescriptorRead(long sessionHandle, long deviceHandle, int descriptorId, byte[] value, int status);
-    private native void onDescriptorWrite(long sessionHandle, long deviceHandle, int descriptorId, int status);
+    private native void onCompanionSelectionEnded(
+            @RustPrimitive(SESSION_HANDLE) long sessionHandle, boolean cancelled, String reason);
+    private native void onCompanionDeviceSelect(
+            @RustPrimitive(SESSION_HANDLE) long sessionHandle, BluetoothDevice device, String address, String name);
+    private native void onScanResult(
+            @RustPrimitive(SESSION_HANDLE) long sessionHandle, int callbackType, ScanResult result, String address);
+    private native void onDeviceConnectionStateChange(
+            @RustPrimitive(SESSION_HANDLE) long sessionHandle, long deviceHandle, boolean connected, int status);
+    private native void onDeviceBondingStateChange(
+            @RustPrimitive(SESSION_HANDLE) long sessionHandle, long deviceHandle, int prevState, int newState);
+    private native void onDeviceServicesDiscovered(
+            @RustPrimitive(SESSION_HANDLE) long sessionHandle, long deviceHandle, int status);
+    private native void onDeviceReadRemoteRssi(
+            @RustPrimitive(SESSION_HANDLE) long sessionHandle, long deviceHandle, int rssi, int status);
+    private native void onCharacteristicRead(
+            @RustPrimitive(SESSION_HANDLE) long sessionHandle, long deviceHandle, int characteristicInstanceId, byte[] value, int status);
+    private native void onCharacteristicWrite(
+            @RustPrimitive(SESSION_HANDLE) long sessionHandle, long deviceHandle, int characteristicInstanceId, int status);
+    private native void onCharacteristicChanged(
+            @RustPrimitive(SESSION_HANDLE) long sessionHandle, long deviceHandle, int serviceInstanceId, int characteristicInstanceId, byte[] value);
+    private native void onDescriptorRead(
+            @RustPrimitive(SESSION_HANDLE) long sessionHandle, long deviceHandle, int descriptorId, byte[] value, int status);
+    private native void onDescriptorWrite(
+            @RustPrimitive(SESSION_HANDLE) long sessionHandle, long deviceHandle, int descriptorId, int status);
 }

@@ -1,7 +1,14 @@
-# Rust loads these classes and resolves the BleSession API by JNI signature.
+# Only the binding generator reads these compile-only annotations.
+-dontwarn io.github.jni_rs.jbindgen.RustPrimitive
+-dontwarn io.github.jni_rs.jbindgen.RustSkip
+
+# Keep bridge members resolved by jbindgen, including private native callbacks.
 -keep,allowoptimization class io.github.bluey_project.bluey.BleSession {
-    public <init>(android.app.Activity, int);
-    public <methods>;
+    !private <fields>;
+    !private <methods>;
     native <methods>;
 }
--keep,allowoptimization class io.github.bluey_project.bluey.BleDevice
+-keep,allowoptimization class io.github.bluey_project.bluey.BleDevice {
+    !private <fields>;
+    !private <methods>;
+}
