@@ -1264,7 +1264,7 @@ impl State {
             }) => {
                 if !self.peripherals.contains(&peripheral) {
                     self.peripherals.insert(peripheral);
-                    info!("UI: peripheral found {name}: {address}");
+                    debug!("UI: peripheral found {name}: {address}");
                 }
             }
             Event::Ble(bluey::Event::PeripheralPropertyChanged {

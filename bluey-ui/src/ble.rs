@@ -459,7 +459,7 @@ impl BleService {
                         bluey::Event::PeripheralDisconnected { .. }
                         | bluey::Event::PeripheralFailedToConnect { .. } => state = State::Idle,
                         bluey::Event::PeripheralFound { address, name, .. } => {
-                            info!("Discovered peripheral: {} / {}", name, address.to_string());
+                            debug!("Discovered peripheral: {} / {}", name, address.to_string());
                         }
                         bluey::Event::PeripheralPropertyChanged {
                             peripheral,

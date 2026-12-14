@@ -2582,7 +2582,7 @@ impl AndroidSession {
                                 }
                             }
                             _ => {
-                                warn!("Ignoring IO {:?} while waiting for disconnect", request);
+                                warn!("Ignoring IO while waiting for disconnect");
                             }
                         }
                     }

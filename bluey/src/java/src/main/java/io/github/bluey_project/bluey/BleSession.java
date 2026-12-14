@@ -81,7 +81,6 @@ public class BleSession /*implements Closeable*/ {
         IntentFilter filter = new IntentFilter(BluetoothDevice.ACTION_BOND_STATE_CHANGED);
         this.activity.get().registerReceiver(mReceiver, filter);
 
-        Log.d("BleSession", "Constructed BleSession (Handle = " + sessionHandle + ")");
     }
 
     private final BroadcastReceiver mReceiver = new BroadcastReceiver()

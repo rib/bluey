@@ -243,7 +243,12 @@ fn _tokio_main(event_loop: winit::event_loop::EventLoop<ui::Event>, config: ble:
     runtime.block_on(async { _main(event_loop, config) })
 }
 
-const DEFAULT_ENV_FILTER: &str = "trace,wgpu_hal=info,wgpu_core=info,winit=info,naga=info";
+// Verbose event traces can contain device identifiers and GATT payloads.
+const DEFAULT_ENV_FILTER: &str = if cfg!(feature = "android-test") {
+    "warn,main=info"
+} else {
+    "warn"
+};
 
 #[cfg(target_os = "android")]
 #[no_mangle]
@@ -251,7 +256,9 @@ fn android_main(app: AndroidApp) {
     use std::sync::OnceLock;
     use winit::platform::android::EventLoopBuilderExtAndroid;
 
-    std::env::set_var("RUST_BACKTRACE", "full");
+    if cfg!(debug_assertions) {
+        std::env::set_var("RUST_BACKTRACE", "1");
+    }
     // The API 36 emulator's Vulkan driver crashes during wgpu device setup or submission.
     let backend = if cfg!(feature = "android-test") {
         "gl"
@@ -283,8 +290,6 @@ fn android_main(app: AndroidApp) {
     // SAFETY: We know that the AndroidApp JVM pointer is valid as long as we are running
     let _jvm = unsafe { jni::JavaVM::from_raw(app.vm_as_ptr().cast()) };
 
-    std::env::set_var("RUST_BACKTRACE", "full");
-
     let event_loop = EventLoop::with_user_event()
         .with_android_app(app.clone())
         .build()
@@ -303,7 +308,7 @@ fn main() {}
 
 #[cfg(not(target_os = "android"))]
 fn main() {
-    if !std::option_env!("RUST_LOG").is_some() {
+    if std::env::var_os("RUST_LOG").is_none() {
         std::env::set_var("RUST_LOG", DEFAULT_ENV_FILTER);
     }
     tracing_subscriber::fmt::init();
