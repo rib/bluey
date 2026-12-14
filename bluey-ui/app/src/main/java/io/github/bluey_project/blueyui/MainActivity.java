@@ -1,4 +1,4 @@
-package co.bluey.blueyui;
+package io.github.bluey_project.blueyui;
 
 import android.content.Intent;
 import android.content.pm.PackageManager;

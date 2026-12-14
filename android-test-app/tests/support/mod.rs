@@ -11,7 +11,7 @@ use anyhow::{Context, Result, ensure};
 use tokio::process::Command;
 use tokio::time::{sleep, timeout};
 
-const PACKAGE: &str = "co.bluey.blueyui";
+const PACKAGE: &str = "io.github.bluey_project.blueyui";
 
 async fn build_apk(sdk: &Path, out: &Path) -> Result<PathBuf> {
     let ui = Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -150,13 +150,14 @@ impl Device {
     async fn wait_for_input(&self) -> Result<()> {
         // The app can gain focus while Android is still animating away the
         // splash screen. Require a stable input target across the transition.
+        let activity = format!("{PACKAGE}.MainActivity,");
         let mut was_ready = false;
         loop {
             let windows = self.adb(&["shell", "dumpsys", "input"]).await?;
-            let ready = windows.lines().any(|line| {
-                line.contains("co.bluey.blueyui.MainActivity,")
-                    && line.contains("inputConfig=0x0, alpha=1,")
-            }) && !windows.contains("Splash Screen");
+            let ready = windows
+                .lines()
+                .any(|line| line.contains(&activity) && line.contains("inputConfig=0x0, alpha=1,"))
+                && !windows.contains("Splash Screen");
             if ready && was_ready {
                 return Ok(());
             }

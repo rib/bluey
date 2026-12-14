@@ -3,7 +3,7 @@ plugins {
 }
 
 android {
-    namespace = "co.bluey.blueyui"
+    namespace = "io.github.bluey_project.blueyui"
 
     compileSdk = 36
     ndkVersion = "29.0.14206865"
@@ -19,7 +19,7 @@ android {
     }
 
     defaultConfig {
-        applicationId = "co.bluey.blueyui"
+        applicationId = "io.github.bluey_project.blueyui"
         minSdk = 31
         targetSdk = 36
         versionCode = 1

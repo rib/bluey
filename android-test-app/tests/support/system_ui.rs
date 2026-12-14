@@ -160,7 +160,7 @@ impl App {
 #[test]
 fn only_taps_enabled_controls_owned_by_the_system_picker() {
     let xml = r#"<hierarchy>
-        <node text="Bluey HRM" package="co.bluey.blueyui" enabled="true" bounds="[10,10][20,20]"/>
+        <node text="Bluey HRM" package="io.github.bluey_project.blueyui" enabled="true" bounds="[10,10][20,20]"/>
         <node text="Bluey HRM" package="com.android.companiondevicemanager" enabled="false" bounds="[10,10][20,20]"/>
         <node text="Bluey HRM" package="com.android.companiondevicemanager" enabled="true" bounds="[60,261][308,286]"/>
         <node resource-id="com.android.companiondevicemanager:id/negative_multiple_devices_layout" package="com.android.companiondevicemanager" enabled="true" bounds="[204,465][304,513]"/>
@@ -176,7 +176,7 @@ fn only_taps_enabled_controls_owned_by_the_system_picker() {
 #[test]
 fn permission_buttons_must_belong_to_android() {
     let xml = r#"<hierarchy>
-        <node package="co.bluey.blueyui" enabled="true" resource-id="x:id/permission_allow_button" bounds="[0,0][40,40]"/>
+        <node package="io.github.bluey_project.blueyui" enabled="true" resource-id="x:id/permission_allow_button" bounds="[0,0][40,40]"/>
         <node package="com.google.android.permissioncontroller" enabled="true" resource-id="com.android.permissioncontroller:id/permission_allow_button" bounds="[20,60][80,80]"/>
         <node package="com.android.permissioncontroller" enabled="true" resource-id="com.android.permissioncontroller:id/permission_deny_button" bounds="[20,100][80,120]"/>
     </hierarchy>"#;

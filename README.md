@@ -133,7 +133,7 @@ started and the user may still be choosing a device.
 Android apps must use the updated `io.github.bluey_project.bluey.BleSession`
 and forward **all** chooser activity results to
 `BleSession.onCompanionChooserResult(resultCode, data)`, including cancellations
-with a null intent. See [Bluey-UI's activity](bluey-ui/app/src/main/java/co/bluey/blueyui/MainActivity.java).
+with a null intent. See [Bluey-UI's activity](bluey-ui/app/src/main/java/io/github/bluey_project/blueyui/MainActivity.java).
 
 
 ## GATT Features
