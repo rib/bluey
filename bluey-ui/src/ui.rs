@@ -219,6 +219,8 @@ pub struct State {
     pub is_mobile: bool,
 
     state: BleState,
+    #[cfg(feature = "android-test")]
+    last_scan_button: Option<(&'static str, i32, i32)>,
 
     // Session capabilities and permissions
     session_error: Option<String>,
@@ -1071,6 +1073,24 @@ impl State {
         }
     }
 
+    // The emulator injects touches in physical display pixels. Report changes only,
+    // since the spinner requests a new frame continuously while scanning.
+    #[cfg(feature = "android-test")]
+    fn report_scan_button(&mut self, name: &'static str, button: &egui::Response) {
+        if button.enabled()
+            && button.ctx.input(|i| i.focused)
+            && !button.ctx.will_discard()
+            && button.interact_rect.is_positive()
+        {
+            let pos = button.interact_rect.center() * button.ctx.pixels_per_point();
+            let (x, y) = (pos.x.round() as i32, pos.y.round() as i32);
+            if self.last_scan_button != Some((name, x, y)) {
+                self.last_scan_button = Some((name, x, y));
+                tracing::info!("BLUEY_TEST button {name} {x} {y}");
+            }
+        }
+    }
+
     fn draw_connect_buttons(
         &mut self, ui: &mut egui::Ui, ble_tx: &UnboundedSender<ble::BleRequest>,
     ) {
@@ -1100,7 +1120,10 @@ impl State {
                                 ui.button("Scan")
                             });
                         } else {
-                            if ui.button("Scan").clicked() {
+                            let scan = ui.button("Scan");
+                            #[cfg(feature = "android-test")]
+                            self.report_scan_button("scan", &scan);
+                            if scan.clicked() {
                                 debug!("Start scanning...");
                                 let _ = ble_tx.send(BleRequest::StartScanning);
                                 self.state = BleState::Scanning;
@@ -1122,7 +1145,10 @@ impl State {
             }
             BleState::Scanning => {
                 ui.horizontal(|ui| {
-                    if ui.button("Stop Scanning").clicked() {
+                    let stop = ui.button("Stop Scanning");
+                    #[cfg(feature = "android-test")]
+                    self.report_scan_button("stop", &stop);
+                    if stop.clicked() {
                         let _ = ble_tx.send(BleRequest::StopScanning);
                         self.state = BleState::Idle;
                     }

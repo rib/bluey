@@ -37,6 +37,11 @@ The debug APK is at `app/build/outputs/apk/debug/app-debug.apk`.
 To install it on a connected ARM64 device running Android 12 or newer,
 run `./gradlew installDebug`.
 
+## Emulator test
+
+See [android-test-app](../android-test-app/README.md) to build and run the
+scan and stop test on a headless Android emulator.
+
 ## Permissions
 
 Bluey-UI doesn't currently have support for requesting permissions

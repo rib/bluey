@@ -253,6 +253,8 @@ impl BleService {
                                     debug!("Starting scanning...");
                                     session.start_scanning(filter).await?; // FIXME: don't quit service on error
                                     state = State::Scanning;
+                                    #[cfg(feature = "android-test")]
+                                    tracing::info!("BLUEY_TEST started");
                                 }
                                 _ => {
                                     error!("Can only start scanning when idle");
@@ -265,6 +267,8 @@ impl BleService {
                                     debug!("Stopping scanning...");
                                     session.stop_scanning().await?; // FIXME: don't quit service on error
                                     state = State::Idle;
+                                    #[cfg(feature = "android-test")]
+                                    tracing::info!("BLUEY_TEST stopped");
                                 }
                                 _ => {
                                     trace!("Ignoring redundant request to stop scanning");

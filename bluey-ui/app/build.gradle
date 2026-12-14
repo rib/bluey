@@ -8,6 +8,13 @@ android {
     compileSdk = 36
     ndkVersion = "29.0.14206865"
 
+    // Keep the emulator's instrumented native library and APK out of regular builds.
+    if (project.hasProperty("blueyTestDir")) {
+        def testDir = file(project.property("blueyTestDir"))
+        sourceSets.main.jniLibs.srcDirs = [new File(testDir, "jniLibs")]
+        layout.buildDirectory.set(new File(testDir, "app"))
+    }
+
     defaultConfig {
         applicationId = "co.bluey.blueyui"
         minSdk = 31

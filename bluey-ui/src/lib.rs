@@ -237,7 +237,13 @@ fn android_main(app: AndroidApp) {
     use winit::platform::android::EventLoopBuilderExtAndroid;
 
     std::env::set_var("RUST_BACKTRACE", "full");
-    std::env::set_var("WGPU_BACKEND", "vulkan");
+    // The API 36 emulator's Vulkan driver crashes during wgpu device setup or submission.
+    let backend = if cfg!(feature = "android-test") {
+        "gl"
+    } else {
+        "vulkan"
+    };
+    std::env::set_var("WGPU_BACKEND", backend);
 
     // NB: android_main can be called multiple times if the application Activity
     // is destroyed and recreated so we use a OnceLock to ensure that we only
