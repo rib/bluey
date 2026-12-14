@@ -436,7 +436,7 @@ enum IOCmd {
 
     ConnectionStatusNotify {
         connected: bool,
-        status: AndroidGattStatus,
+        status: jint,
     },
     BondingStateNotify {
         bond_state: AndroidBondState,
@@ -528,14 +528,9 @@ struct AndroidPeripheralState {
     // Only used when an application explicitly connects to the peripheral...
     ble_device: Option<Global<JObject<'static>>>,
 
-    // We we first instantiate a BleDevice in Java it doesn't have an associated
-    // BluetoothGatt instance. It's only after we initiate a request to connect
-    // that we register callbacks and get a BluetoothGatt instance. (Note:
-    // the connection doesn't need to complete before we have a BluetoothGatt
-    // instance - and it can be used to cancel a connection request.)
-    has_gatt_interface: bool,
-
-    connected: bool,
+    // A pending connect also needs cancelling, but once Android reports a
+    // disconnect we can close the GATT client without waiting for another one.
+    needs_disconnect: bool,
 
     // NB: we don't index services by uuid since it's possible for a device to
     // instantiate a service multiple times - each with the same uuid - but
@@ -661,12 +656,6 @@ struct IOProcessorState {
     // We pause the processing of IO requests if we're waiting for a device to bond
     // (could involve user interaction)
     pub waiting_for_bond: bool,
-
-    pub quit: bool,
-
-    // If we're quitting due to the completion of an explicit disconnect request
-    // then there's no need to call disconnect before close()
-    pub skip_disconnect_on_quit: bool,
 }
 
 fn check_jni_exception(jenv: &mut Env) -> Result<()> {
@@ -936,10 +925,7 @@ impl BleSessionNative {
                     session_handle,
                     device_handle,
                     function_name!(),
-                    |env, session, peripheral_handle| {
-                        let status = map_gatt_status(status, true);
-                        Ok(IOCmd::ConnectionStatusNotify { connected, status })
-                    },
+                    |_, _, _| Ok(IOCmd::ConnectionStatusNotify { connected, status }),
                 );
                 Ok(())
             })
@@ -1699,8 +1685,7 @@ impl AndroidSession {
                             address,
                             //peripheral_handle,
                             ble_device: None,
-                            connected: false,
-                            has_gatt_interface: false,
+                            needs_disconnect: false,
 
                             gatt_services: DashMap::new(),
                             gatt_characteristics: DashMap::new(),
@@ -1778,12 +1763,12 @@ impl AndroidSession {
                 {
                     let android_peripheral = session.android_peripheral_from_handle(peripheral_handle)?;
                     let mut guard = android_peripheral.state.write().unwrap();
-                    guard.connected = connected;
+                    guard.needs_disconnect = connected;
                 }
 
                 match state.pending {
                     Some(IOCmd::RequestConnect { .. }) => {
-                        match status {
+                        match map_gatt_status(status, true) {
                             AndroidGattStatus::Success if connected => {
                                 // If Android says the device is in the process of bonding after notifying
                                 // us of a connect then we want to delay any follow up requests, such
@@ -1799,7 +1784,7 @@ impl AndroidSession {
                                     .backend_bus
                                     .send(BackendEvent::PeripheralConnected { peripheral_handle });
                             },
-                            _ => {
+                            status => {
                                 let error = Option::<GattError>::from(status);
                                 let _ = session
                                     .backend_bus
@@ -1812,42 +1797,8 @@ impl AndroidSession {
 
                         state.pending = None;
                     }
-                    /*
-                    Some(IOCmd::RequestDisconnect { .. }) => {
-                        if connected == false {
-                            let error = Option::<GattError>::from(status);
-                            let _ = session
-                                .backend_bus
-                                .send(BackendEvent::PeripheralDisconnected { peripheral_handle, error } );
-
-                            state.pending = None;
-                        } else {
-                            // If we are asked to cancel a pending connection I suppose it's possible we might get
-                            // a connect notification if we connect just before the request to disconnect and
-                            // we should still expect a future disconnect notification (so we don't clear
-                            // state.pending here)
-                            warn!("Spurious connect notification after requesting disconnect");
-                        }
-                    }*/
-                    _ => {
-                        // NB: In this case we didn't explicitly ask for a connect / disconnect
-                        // and so only disconnect notifications are expected here!
-
-                        if connected {
-                            // XXX: what should we do with a spurious connection notification?
-                            error!("Spurious peripheral connection notification");
-                        } else {
-                            let error = Option::<GattError>::from(status);
-                            session.notify_disconnect(peripheral_handle, error);
-                        }
-                    }
-                }
-
-                if !connected {
-                    state.quit = true;
-                    // If we've just been notified of a disconnect we don't need to
-                    // explicitly disconnect before closing.
-                    state.skip_disconnect_on_quit = true;
+                    _ if connected => error!("Spurious peripheral connection notification"),
+                    _ => session.notify_disconnect(peripheral_handle, disconnect_error(status)),
                 }
 
                 Ok(())
@@ -2013,6 +1964,18 @@ impl AndroidSession {
                 }
             },
             IOCmd::FinishWriteDescriptor { descriptor_handle, status } => {
+                // Java enables and disables notifications by writing the client
+                // characteristic configuration descriptor. This callback completes
+                // that request too, so the next queued operation can run.
+                if matches!(state.pending, Some(IOCmd::RequestSubscribeCharacteristic { .. } |
+                                                IOCmd::RequestUnsubscribeCharacteristic { .. })) {
+                    state.pending = None;
+                    return match Option::<GattError>::from(status) {
+                        None => Ok(()),
+                        Some(error) => Err(Error::from(error)),
+                    };
+                }
+
                 if matches!(state.pending, Some(IOCmd::RequestWriteDescriptor { .. })) {
                     let finished = std::mem::take(&mut state.pending).unwrap();
 
@@ -2039,7 +2002,7 @@ impl AndroidSession {
                         unreachable!()
                     }
                 } else {
-                    Err(Error::Other(anyhow!("Spurious descriptor read notification")))
+                    Err(Error::Other(anyhow!("Spurious descriptor write notification")))
                 }
             }
         }
@@ -2113,7 +2076,7 @@ impl AndroidSession {
                     {
                         let android_peripheral = session.android_peripheral_from_handle(peripheral_handle)?;
                         let mut guard = android_peripheral.state.write().unwrap();
-                        guard.has_gatt_interface = true;
+                        guard.needs_disconnect = true;
                     }
                     trace!("IO Task: peripheral now associated with BluetoothGatt instance");
 
@@ -2324,9 +2287,6 @@ impl AndroidSession {
             pending_timeout_duration: Duration::from_secs(5),
 
             waiting_for_bond: false,
-
-            quit: false,
-            skip_disconnect_on_quit: false,
         };
 
         let timeout = tokio::time::sleep(Duration::from_secs(5));
@@ -2487,13 +2447,10 @@ impl AndroidSession {
             AndroidSession::wrap_inner(android_session_inner.unwrap())
         };
 
-        let (has_gatt_interface, device_connected) = {
-            let android_peripheral = session.android_peripheral_from_handle(peripheral_handle)?;
-            let mut guard = android_peripheral.state.read().unwrap();
-            (guard.has_gatt_interface, guard.connected)
-        };
+        let android_peripheral = session.android_peripheral_from_handle(peripheral_handle)?;
+        let needs_disconnect = android_peripheral.state.read().unwrap().needs_disconnect;
 
-        if has_gatt_interface {
+        if needs_disconnect {
             // Note: we call BluetoothGatt.disconnect() even if the device is not connected,
             // to potentially cancel any pending connection request, or in case the device has
             // connected and we just haven't recieved the notification yet.
@@ -2524,8 +2481,8 @@ impl AndroidSession {
                         match request {
                             IOCmd::ConnectionStatusNotify { connected, status } => {
                                 if !connected {
-                                    let error = Option::<GattError>::from(status);
-                                    session.notify_disconnect(peripheral_handle, error);
+                                    session.notify_disconnect(peripheral_handle, disconnect_error(status));
+                                    break;
                                 } else {
                                     // If we are asked to cancel a pending connection I suppose it's possible we might get
                                     // a connect notification if we connect just before the request to disconnect and
@@ -2564,11 +2521,7 @@ impl AndroidSession {
             )
         })?;
 
-        {
-            let android_peripheral = session.android_peripheral_from_handle(peripheral_handle)?;
-            let mut guard = android_peripheral.state.write().unwrap();
-            guard.has_gatt_interface = false;
-        }
+        android_peripheral.state.write().unwrap().needs_disconnect = false;
         debug!("IO Task: peripheral has closed BluetoothGatt instance");
 
         Ok(())
@@ -2819,7 +2772,7 @@ impl AndroidSession {
         })?;
 
         let thread_id = std::thread::current().id();
-        error!("About to spawn new IO task from thread id = {thread_id:?}");
+        trace!("About to spawn new IO task from thread id = {thread_id:?}");
         let weak_session_inner = Arc::downgrade(&self.inner);
         //let obj: EnsureSendGlobalObject = global_device_ref;
         //let obj = EnsureSendGlobalObject(global_device_ref);
@@ -3153,6 +3106,18 @@ enum AndroidGattStatus {
     OutOfRange,       // 0xFF /* Attribute value out of range */
 
     UnknownError,
+}
+
+// Android reports HCI termination reasons in onConnectionStateChange.
+// Only interpret them as orderly shutdown for an established connection,
+// never for a failed connect or a characteristic/descriptor operation.
+fn disconnect_error(status: jint) -> Option<GattError> {
+    match status {
+        0 | 0x13 | 0x16 => None, // success, peer user, local host
+        _ => Some(GattError::GeneralFailure(format!(
+            "Android disconnect status {status:#x}"
+        ))),
+    }
 }
 
 const fn map_gatt_status(status: jint, zero_success: bool) -> AndroidGattStatus {

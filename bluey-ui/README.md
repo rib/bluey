@@ -40,7 +40,7 @@ run `./gradlew installDebug`.
 ## Emulator test
 
 See [android-test-app](../android-test-app/README.md) to build and run the
-scan and stop test on a headless Android emulator.
+scan and Bumble GATT tests on a headless Android emulator.
 
 ## Permissions
 

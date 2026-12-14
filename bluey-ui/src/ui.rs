@@ -220,7 +220,7 @@ pub struct State {
 
     state: BleState,
     #[cfg(feature = "android-test")]
-    last_scan_button: Option<(&'static str, i32, i32)>,
+    controls: crate::android_test::Controls,
 
     // Session capabilities and permissions
     session_error: Option<String>,
@@ -624,7 +624,7 @@ impl State {
                 let (fg, bg) = match notice.level {
                     Level::Warn => (Color32::YELLOW, Color32::DARK_GRAY),
                     Level::Error => (Color32::WHITE, Color32::DARK_RED),
-                    _ => (Color32::TRANSPARENT, Color32::BLACK),
+                    Level::Info => (ui.visuals().text_color(), Color32::TRANSPARENT),
                 };
                 rt = rt.color(fg).background_color(bg);
                 ui.label(rt);
@@ -654,7 +654,11 @@ impl State {
                     }
                     //ui.label(address_str);
 
-                    if ui.button("Connect").clicked() {
+                    let connect = ui.button("Connect");
+                    #[cfg(feature = "android-test")]
+                    self.controls
+                        .record(format!("connect:{}", peripheral.address()), &connect);
+                    if connect.clicked() {
                         debug!("Connect...");
                         let _ = ble_tx.send(BleRequest::Connect(peripheral.clone()));
                         self.state = BleState::Connecting;
@@ -684,7 +688,10 @@ impl State {
             }
             if self.selected_service.is_some() {
                 let state = self.selected_peripheral_state.as_ref().unwrap();
-                if ui.button(&state.back_label).clicked() {
+                let back = ui.button(&state.back_label);
+                #[cfg(feature = "android-test")]
+                self.controls.record("peripheral", &back);
+                if back.clicked() {
                     self.selected_service = None;
                     self.selected_characteristic = None;
                     self.selected_descriptor = None;
@@ -753,35 +760,30 @@ impl State {
         if state.services.len() > 0 {
             let mut newly_selected_service = None;
 
-            egui::CollapsingHeader::new("Services").show(ui, |ui| {
+            let _header = egui::CollapsingHeader::new("Services").show(ui, |ui| {
                 for service in state.services.iter() {
                     if let Ok(uuid) = service.uuid() {
-                        if let Some(service_info) = SERVICE_UUIDS.get(&uuid) {
-                            if ui
-                                .selectable_value(
-                                    &mut self.selected_service,
-                                    Some(service.clone()),
-                                    &service_info.name,
-                                )
-                                .changed()
-                            {
-                                newly_selected_service = Some(service.clone());
-                            }
-                        } else {
-                            if ui
-                                .selectable_value(
-                                    &mut self.selected_service,
-                                    Some(service.clone()),
-                                    uuid.to_string(),
-                                )
-                                .changed()
-                            {
-                                newly_selected_service = Some(service.clone());
-                            }
+                        let label = SERVICE_UUIDS
+                            .get(&uuid)
+                            .map(|info| info.name.clone())
+                            .unwrap_or_else(|| uuid.to_string());
+                        let row = ui.selectable_value(
+                            &mut self.selected_service,
+                            Some(service.clone()),
+                            label,
+                        );
+                        #[cfg(feature = "android-test")]
+                        self.controls.record(format!("service:{uuid}"), &row);
+                        if row.changed() {
+                            newly_selected_service = Some(service.clone());
                         }
                     }
                 }
             });
+            #[cfg(feature = "android-test")]
+            if _header.openness == 0.0 {
+                self.controls.record("services", &_header.header_response);
+            }
             if let Some(selected_service) = newly_selected_service {
                 self.select_service(&selected_service, ble_tx);
             }
@@ -898,36 +900,32 @@ impl State {
 
         let mut newly_selected_characteristic = None;
 
-        egui::CollapsingHeader::new("Characteristics").show(ui, |ui| {
+        let _header = egui::CollapsingHeader::new("Characteristics").show(ui, |ui| {
             for characteristic in state.characteristics.iter() {
                 if let Ok(uuid) = characteristic.uuid() {
-                    if let Some(characteristic_info) = CHARACTERISTIC_UUIDS.get(&uuid) {
-                        if ui
-                            .selectable_value(
-                                &mut self.selected_characteristic,
-                                Some(characteristic.clone()),
-                                &characteristic_info.name,
-                            )
-                            .changed()
-                        {
-                            newly_selected_characteristic = Some(characteristic.clone());
-                        }
-                    } else {
-                        if ui
-                            .selectable_value(
-                                &mut self.selected_characteristic,
-                                Some(characteristic.clone()),
-                                uuid.to_string(),
-                            )
-                            .changed()
-                        {
-                            newly_selected_characteristic = Some(characteristic.clone());
-                        }
+                    let label = CHARACTERISTIC_UUIDS
+                        .get(&uuid)
+                        .map(|info| info.name.clone())
+                        .unwrap_or_else(|| uuid.to_string());
+                    let row = ui.selectable_value(
+                        &mut self.selected_characteristic,
+                        Some(characteristic.clone()),
+                        label,
+                    );
+                    #[cfg(feature = "android-test")]
+                    self.controls.record(format!("characteristic:{uuid}"), &row);
+                    if row.changed() {
+                        newly_selected_characteristic = Some(characteristic.clone());
                     }
                 }
             }
         });
 
+        #[cfg(feature = "android-test")]
+        if _header.openness == 0.0 {
+            self.controls
+                .record("characteristics", &_header.header_response);
+        }
         if let Some(selected_characteristic) = newly_selected_characteristic {
             self.select_characteristic(&selected_characteristic, ble_tx);
         }
@@ -969,17 +967,26 @@ impl State {
 
         ui.horizontal(|ui| {
             if state.readable {
-                if ui.button("Read").clicked() {
+                let button = ui.button("Read");
+                #[cfg(feature = "android-test")]
+                self.controls.record("read", &button);
+                if button.clicked() {
                     let _ = ble_tx.send(BleRequest::ReadGattCharacteristic(characteristic.clone()));
                 }
             }
             if state.subscribable {
-                if ui.button("Subscribe").clicked() {
+                let button = ui.button("Subscribe");
+                #[cfg(feature = "android-test")]
+                self.controls.record("subscribe", &button);
+                if button.clicked() {
                     let _ = ble_tx.send(BleRequest::SubscribeGattCharacteristic(
                         characteristic.clone(),
                     ));
                 }
-                if ui.button("Unsubscribe").clicked() {
+                let button = ui.button("Unsubscribe");
+                #[cfg(feature = "android-test")]
+                self.controls.record("unsubscribe", &button);
+                if button.clicked() {
                     let _ = ble_tx.send(BleRequest::UnsubscribeGattCharacteristic(
                         characteristic.clone(),
                     ));
@@ -1073,24 +1080,6 @@ impl State {
         }
     }
 
-    // The emulator injects touches in physical display pixels. Report changes only,
-    // since the spinner requests a new frame continuously while scanning.
-    #[cfg(feature = "android-test")]
-    fn report_scan_button(&mut self, name: &'static str, button: &egui::Response) {
-        if button.enabled()
-            && button.ctx.input(|i| i.focused)
-            && !button.ctx.will_discard()
-            && button.interact_rect.is_positive()
-        {
-            let pos = button.interact_rect.center() * button.ctx.pixels_per_point();
-            let (x, y) = (pos.x.round() as i32, pos.y.round() as i32);
-            if self.last_scan_button != Some((name, x, y)) {
-                self.last_scan_button = Some((name, x, y));
-                tracing::info!("BLUEY_TEST button {name} {x} {y}");
-            }
-        }
-    }
-
     fn draw_connect_buttons(
         &mut self, ui: &mut egui::Ui, ble_tx: &UnboundedSender<ble::BleRequest>,
     ) {
@@ -1122,7 +1111,7 @@ impl State {
                         } else {
                             let scan = ui.button("Scan");
                             #[cfg(feature = "android-test")]
-                            self.report_scan_button("scan", &scan);
+                            self.controls.record("scan", &scan);
                             if scan.clicked() {
                                 debug!("Start scanning...");
                                 let _ = ble_tx.send(BleRequest::StartScanning);
@@ -1147,7 +1136,7 @@ impl State {
                 ui.horizontal(|ui| {
                     let stop = ui.button("Stop Scanning");
                     #[cfg(feature = "android-test")]
-                    self.report_scan_button("stop", &stop);
+                    self.controls.record("stop", &stop);
                     if stop.clicked() {
                         let _ = ble_tx.send(BleRequest::StopScanning);
                         self.state = BleState::Idle;
@@ -1279,6 +1268,8 @@ impl State {
                     }
                 });
         });
+        #[cfg(feature = "android-test")]
+        self.controls.finish(ctx);
     }
 
     pub fn handle_event(&mut self, event: Event, ble_tx: &UnboundedSender<ble::BleRequest>) {
@@ -1320,13 +1311,23 @@ impl State {
             Event::Ble(bluey::Event::PeripheralConnected { peripheral, .. }) => {
                 self.select_peripheral(&peripheral, true, ble_tx);
                 self.state = BleState::Connected;
-                let _ = ble_tx.send(BleRequest::DiscoverGattServices(peripheral.clone()));
+                #[cfg(feature = "android-test")]
+                info!("BLUEY_TEST connected {}", peripheral.address());
             }
-            Event::Ble(bluey::Event::PeripheralDisconnected { peripheral, .. }) => {
+            Event::Ble(bluey::Event::PeripheralDisconnected {
+                peripheral, error, ..
+            }) => {
                 if let Some(selected) = self.selected_peripheral.as_ref() {
                     if &peripheral == selected {
                         self.select_adapter(false, ble_tx);
-                        self.post_notice(Level::Error, "Peripheral Disconnected".to_string());
+                        #[cfg(feature = "android-test")]
+                        info!("BLUEY_TEST disconnected {} {error:?}", peripheral.address());
+                        let level = if error.is_some() {
+                            Level::Error
+                        } else {
+                            Level::Info
+                        };
+                        self.post_notice(level, "Peripheral Disconnected".to_string());
                     }
                 }
             }
@@ -1378,9 +1379,17 @@ impl State {
                 value,
                 ..
             }) => {
+                #[cfg(feature = "android-test")]
+                if let Ok(uuid) = characteristic.uuid() {
+                    info!("BLUEY_TEST notify {uuid} {value:?}");
+                }
                 self.update_characteristic_value(&characteristic, value);
             }
             Event::UpdateCharacteristicValue(characteristic, value) => {
+                #[cfg(feature = "android-test")]
+                if let Ok(uuid) = characteristic.uuid() {
+                    info!("BLUEY_TEST read {uuid} {value:?}");
+                }
                 self.update_characteristic_value(&characteristic, value);
             }
             Event::UpdateDescriptorValue(descriptor, value) => {

@@ -471,6 +471,9 @@ impl BleService {
                 Event::Update => {}
                 Event::BtEvent(event) => {
                     match &event {
+                        bluey::Event::PeripheralConnected { .. } => state = State::Connected,
+                        bluey::Event::PeripheralDisconnected { .. }
+                        | bluey::Event::PeripheralFailedToConnect { .. } => state = State::Idle,
                         bluey::Event::PeripheralFound { address, name, .. } => {
                             info!("Discovered peripheral: {} / {}", name, address.to_string());
                         }

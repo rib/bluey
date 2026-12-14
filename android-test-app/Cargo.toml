@@ -7,5 +7,6 @@ publish = false
 [dev-dependencies]
 android-emulator = "0.2"
 anyhow = "1"
-tokio = { version = "1", features = ["rt-multi-thread", "macros", "process", "time"] }
+serde_json = "1"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "io-util", "process", "time"] }
 tracing-subscriber = "0.3"

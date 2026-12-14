@@ -19,6 +19,8 @@ use winit::event::Event::*;
 #[cfg(target_os = "android")]
 use android_activity::AndroidApp;
 
+#[cfg(feature = "android-test")]
+mod android_test;
 mod ble;
 mod tokio_runtime;
 mod ui;
