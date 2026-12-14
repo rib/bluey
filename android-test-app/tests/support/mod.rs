@@ -102,6 +102,23 @@ impl Device {
                     self.adb(&["uninstall", PACKAGE]).await?;
                 }
                 self.adb(&["install", apk]).await?;
+                // Boot completion can precede the first usable system window.
+                // Let UI Automator wait for an idle window before starting the
+                // activity that will immediately request a system dialog.
+                loop {
+                    let dump = self
+                        .adb(&[
+                            "shell",
+                            "uiautomator",
+                            "dump",
+                            "/data/local/tmp/bluey-startup.xml",
+                        ])
+                        .await?;
+                    if dump.contains("dumped to") {
+                        break;
+                    }
+                    sleep(Duration::from_millis(250)).await;
+                }
             }
         }
         self.start_activity().await
