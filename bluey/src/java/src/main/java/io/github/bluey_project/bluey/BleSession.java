@@ -29,8 +29,8 @@ import android.os.Looper;
 import android.os.ParcelUuid;
 import android.util.Log;
 import android.content.pm.PackageManager;
+import android.content.pm.PackageInfo;
 
-import androidx.core.content.ContextCompat;
 import android.Manifest;
 
 //import androidx.annotation.RequiresApi;
@@ -54,6 +54,7 @@ public class BleSession /*implements Closeable*/ {
     public static int COMPANION_CHOOSER_REQUEST_CODE;
     //private BluetoothGatt mConnectedGatt = null;
 
+    private final boolean scanRequiresLocation;
     private BluetoothManager manager = null;
     private BluetoothAdapter adapter = null;
 
@@ -66,7 +67,8 @@ public class BleSession /*implements Closeable*/ {
     private WeakHashMap<BluetoothDevice, Long> deviceHandles = new WeakHashMap<BluetoothDevice, Long>();
 
     public BleSession(Activity activity, int companionChooserRequestCode) {
-        this.activity = new WeakReference<Activity>(activity);
+        this.activity = new WeakReference<>(activity);
+        this.scanRequiresLocation = scanRequiresLocation(activity);
         BleSession.COMPANION_CHOOSER_REQUEST_CODE = companionChooserRequestCode;
 
         this.manager = (BluetoothManager)activity.getSystemService(Context.BLUETOOTH_SERVICE);
@@ -243,32 +245,53 @@ public class BleSession /*implements Closeable*/ {
         scannerFilters.add(filter);
     }
 
-    // Public API: Check if BLUETOOTH_SCAN permission is granted (Android 12+)
+    // Inspect the merged app manifest, not the library manifest. Android can
+    // accept a scan but silently filter all results without the location grant.
+    private static boolean scanRequiresLocation(Activity activity) {
+        try {
+            PackageInfo info = activity.getPackageManager().getPackageInfo(
+                    activity.getPackageName(), PackageManager.GET_PERMISSIONS);
+            if (info.requestedPermissions != null) {
+                for (int i = 0; i < info.requestedPermissions.length; i++) {
+                    if (Manifest.permission.BLUETOOTH_SCAN.equals(info.requestedPermissions[i])) {
+                        return (info.requestedPermissionsFlags[i] &
+                                PackageInfo.REQUESTED_PERMISSION_NEVER_FOR_LOCATION) == 0;
+                    }
+                }
+            }
+            return true;
+        } catch (PackageManager.NameNotFoundException e) {
+            throw new IllegalStateException(e);
+        }
+    }
+
+    private boolean granted(String permission) {
+        Activity host = activity.get();
+        return host != null && host.checkSelfPermission(permission) == PackageManager.PERMISSION_GRANTED;
+    }
+
+    private int scanPermissionStatus() {
+        if (!granted(Manifest.permission.BLUETOOTH_SCAN)) return SCAN_STATUS_PERMISSION_DENIED;
+        if (scanRequiresLocation && !granted(Manifest.permission.ACCESS_FINE_LOCATION)) {
+            return SCAN_STATUS_LOCATION_DENIED;
+        }
+        return SCAN_STATUS_SUCCESS;
+    }
+
     public boolean checkBluetoothScanPermission() {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-            return ContextCompat.checkSelfPermission(this.activity.get(),
-                Manifest.permission.BLUETOOTH_SCAN) == PackageManager.PERMISSION_GRANTED;
-        }
-        return true; // Permission not required for older Android versions
+        return scanPermissionStatus() == SCAN_STATUS_SUCCESS;
     }
 
-    // Public API: Check if BLUETOOTH_CONNECT permission is granted (Android 12+)
     public boolean checkBluetoothConnectPermission() {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-            return ContextCompat.checkSelfPermission(this.activity.get(),
-                Manifest.permission.BLUETOOTH_CONNECT) == PackageManager.PERMISSION_GRANTED;
-        }
-        return true; // Permission not required for older Android versions
+        return granted(Manifest.permission.BLUETOOTH_CONNECT);
     }
-
-    // Note: Permission requesting has been moved to MainActivity
-    // Use MainActivity.checkBluetoothScanPermission() and MainActivity.requestBluetoothScanPermission()
 
     // Scan result status constants
     public static final int SCAN_STATUS_SUCCESS = 0;
     public static final int SCAN_STATUS_PERMISSION_DENIED = 1;
     public static final int SCAN_STATUS_ALREADY_SCANNING = 2;
     public static final int SCAN_STATUS_BLUETOOTH_UNAVAILABLE = 3;
+    public static final int SCAN_STATUS_LOCATION_DENIED = 4;
 
     // Note: It's expected that scannerConfigReset() is called and any filter
     // settings are specified before calling startScanning()
@@ -287,11 +310,8 @@ public class BleSession /*implements Closeable*/ {
             return SCAN_STATUS_ALREADY_SCANNING;
         }
 
-        // Check for BLUETOOTH_SCAN permission before starting scan
-        if (!checkBluetoothScanPermission()) {
-            Log.d("BleSession", "BLUETOOTH_SCAN permission not granted");
-            return SCAN_STATUS_PERMISSION_DENIED;
-        }
+        int permissionStatus = scanPermissionStatus();
+        if (permissionStatus != SCAN_STATUS_SUCCESS) return permissionStatus;
 
         try {
             scanner = adapter.getBluetoothLeScanner();
@@ -318,12 +338,21 @@ public class BleSession /*implements Closeable*/ {
             BleSession.scannerSession = this;
 
             return SCAN_STATUS_SUCCESS;
+        } catch (SecurityException e) {
+            scanner = null;
+            int status = scanPermissionStatus();
+            return status == SCAN_STATUS_SUCCESS ? SCAN_STATUS_PERMISSION_DENIED : status;
         } catch (Exception e) {
             Log.e("BleSession", "Error starting scan", e);
             scanner = null;
             BleSession.scannerSession = null;
             return SCAN_STATUS_BLUETOOTH_UNAVAILABLE;
         }
+    }
+
+    public boolean supportsCompanionPicker() {
+        return COMPANION_CHOOSER_REQUEST_CODE >= 0 && activity.get().getPackageManager()
+                .hasSystemFeature(PackageManager.FEATURE_COMPANION_DEVICE_SETUP);
     }
 
     // Device selection status constants
@@ -334,13 +363,7 @@ public class BleSession /*implements Closeable*/ {
     // Select a device using the Companion Device API
     // This is separate from scanning and shows a device picker dialog
     public int selectDevice() {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) {
-            Log.e("BleSession", "Companion API not supported on this Android version");
-            return SELECT_DEVICE_STATUS_UNSUPPORTED;
-        }
-
-        if (COMPANION_CHOOSER_REQUEST_CODE < 0) {
-            Log.e("BleSession", "Companion chooser request code not set");
+        if (!supportsCompanionPicker()) {
             return SELECT_DEVICE_STATUS_UNSUPPORTED;
         }
 
@@ -363,10 +386,13 @@ public class BleSession /*implements Closeable*/ {
             throw new Exception("This BleSession isn't scanning (can't stopScanning)");
         }
 
-        if (scanner != null) {
-            scanner.stopScan(scannerCallback);
+        try {
+            if (scanner != null) scanner.stopScan(scannerCallback);
+        } finally {
+            scanner = null;
+            scannerCallback = null;
+            BleSession.scannerSession = null;
         }
-        BleSession.scannerSession = null;
     }
 
     public int scanResultGetSpecificManufacturerDataCount(ScanResult result) {

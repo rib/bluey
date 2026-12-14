@@ -56,8 +56,15 @@ macro_rules! catch_jni_exception {
     ($env:expr, $result:expr) => {
         match $result {
             Err(jni::errors::Error::JavaException) => {
-                $env.exception_describe();
+                let exception = $env.exception_occurred();
                 $env.exception_clear();
+                if let Some(exception) = exception {
+                    if $env
+                        .is_instance_of(&exception, jni::jni_str!("java/lang/SecurityException"))?
+                    {
+                        return Err(Error::PeripheralAccessDenied);
+                    }
+                }
                 Err(Error::Other(anyhow!("JNI: Exception")))
             }
             Err(err) => Err(Error::from(err)),

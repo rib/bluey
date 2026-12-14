@@ -234,8 +234,23 @@ pub enum CacheMode {
     Uncached,
 }
 
+/// Android runtime permissions used by a BLE client. Declaring and requesting
+/// permissions is the responsibility of the host application.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[repr(i32)]
+pub enum AndroidPermission {
+    BluetoothScan = 1,
+    BluetoothConnect = 2,
+    CoarseLocation = 4,
+    FineLocation = 8,
+}
+
 #[derive(Debug, thiserror::Error, Clone)]
 pub enum GattError {
+    /// Android revoked a grant after an operation was queued.
+    #[error("Permission denied: {0:?}")]
+    PermissionDenied(AndroidPermission),
+
     #[error("Insufficient Authentication")]
     InsufficientAuthentication,
 
@@ -535,6 +550,9 @@ pub enum State {
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
+    #[error("Permission denied: {0:?}")]
+    PermissionDenied(AndroidPermission),
+
     #[error("The system is unable to communicate with this peripheral currently")]
     PeripheralUnreachable,
 

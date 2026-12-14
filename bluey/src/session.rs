@@ -1823,7 +1823,8 @@ impl Session {
     /// Returns true on platforms where no explicit permission is required (Windows, Linux).
     /// Returns false on Web platform.
     ///
-    /// On Android, returns the actual permission status by querying the platform.
+    /// On Android, checks BLUETOOTH_SCAN and, unless the app declares
+    /// neverForLocation, ACCESS_FINE_LOCATION.
     pub fn has_scan_permission(&self) -> bool {
         self.backend.api().has_scan_permission()
     }
@@ -1865,10 +1866,12 @@ impl Session {
             return Err(Error::Other(anyhow!("Not currently scanning")));
         }
 
-        self.backend.api().stop_scanning().await?;
-        *is_scanning_guard = false;
-
-        Ok(())
+        let result = self.backend.api().stop_scanning().await;
+        // Android releases its scanner even if permission was revoked.
+        if matches!(result, Ok(()) | Err(Error::PermissionDenied(_))) {
+            *is_scanning_guard = false;
+        }
+        result
     }
 
     /// Request a device through the platform chooser.

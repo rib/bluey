@@ -53,7 +53,7 @@ use crate::{
     fake, uuid::BluetoothUuid, AddressType, BackendPeripheralProperty, Error, MacAddressType,
     Result,
 };
-use crate::{Address, MAC};
+use crate::{Address, AndroidPermission, MAC};
 use crate::{BackendEvent, CacheMode, CharacteristicHandle, PeripheralHandle, ServiceHandle};
 
 // Java scan status constants (must match BleSession.java)
@@ -61,6 +61,7 @@ const SCAN_STATUS_SUCCESS: i32 = 0;
 const SCAN_STATUS_PERMISSION_DENIED: i32 = 1;
 const SCAN_STATUS_ALREADY_SCANNING: i32 = 2;
 const SCAN_STATUS_BLUETOOTH_UNAVAILABLE: i32 = 3;
+const SCAN_STATUS_LOCATION_DENIED: i32 = 4;
 
 // Java select device status constants (must match BleSession.java)
 const SELECT_DEVICE_STATUS_SUCCESS: i32 = 0;
@@ -313,6 +314,7 @@ pub(crate) struct AndroidSessionInner {
     // a method ID isn't an object managed by the GC)
     set_native_handle_method: JMethodID,
 
+    companion_enabled: bool,
     check_bluetooth_scan_permission_method: JMethodID,
     check_bluetooth_connect_permission_method: JMethodID,
     select_device_method: JMethodID,
@@ -1349,6 +1351,14 @@ impl AndroidSession {
                     jni_sig!("(J)V"),
                 )?,
 
+                companion_enabled: env
+                    .call_method(
+                        &jsession,
+                        jni_str!("supportsCompanionPicker"),
+                        jni_sig!("()Z"),
+                        &[],
+                    )?
+                    .z()?,
                 check_bluetooth_scan_permission_method: resolve_method_id(
                     env,
                     &session_class,
@@ -2101,12 +2111,15 @@ impl AndroidSession {
                     Ok(())
                 }();
                 if let Err(err) = try_result {
-                    session
-                        .backend_bus
-                        .send(BackendEvent::PeripheralConnectionFailed {
-                            peripheral_handle,
-                            error: Some(GattError::GeneralFailure("Failed to initiate connection request".to_string()))
-                        });
+                    let error = if matches!(err, Error::PeripheralAccessDenied) {
+                        GattError::PermissionDenied(AndroidPermission::BluetoothConnect)
+                    } else {
+                        GattError::GeneralFailure("Failed to initiate connection request".to_string())
+                    };
+                    let _ = session.backend_bus.send(BackendEvent::PeripheralConnectionFailed {
+                        peripheral_handle, error: Some(error)
+                    });
+                    return Ok(());
                 }
 
                 // Considering that we might not have previously enabled scanning and
@@ -2115,8 +2128,8 @@ impl AndroidSession {
                 // the device's name...
                 trace!("IO Task: querying device name...");
                 let name = try_call_string_method(jenv, &session.jsession, session.get_device_name_method,
-                                                                &[JValue::Object(&ble_device).as_jni()])?;
-                if let Some(name) = name {
+                                                                &[JValue::Object(&ble_device).as_jni()]);
+                if let Ok(Some(name)) = name {
                     debug!("IO Task: got device name = {}", &name);
                     let _ = session
                         .backend_bus
@@ -2422,12 +2435,21 @@ impl AndroidSession {
                     AndroidSession::handle_io_request_with_env(
                         env,
                         &mut state,
-                        session,
+                        session.clone(),
                         request,
                         peripheral_handle,
                         &ble_device,
                     )
                 }) {
+                    if matches!(err, Error::PeripheralAccessDenied) {
+                        session.notify_disconnect(
+                            peripheral_handle,
+                            Some(GattError::PermissionDenied(
+                                AndroidPermission::BluetoothConnect,
+                            )),
+                        );
+                        return (cmd_stream, Ok(()));
+                    }
                     error!("IO Task: Failed to execute IO request: {err}");
                     // XXX: we should probably check for certain errors and in some cases
                     // abort the IO loop and disconnect / close the device
@@ -2468,7 +2490,7 @@ impl AndroidSession {
         let android_peripheral = session.android_peripheral_from_handle(peripheral_handle)?;
         let needs_disconnect = android_peripheral.state.read().unwrap().needs_disconnect;
 
-        if needs_disconnect {
+        if needs_disconnect && session.has_connect_permission() {
             // Note: we call BluetoothGatt.disconnect() even if the device is not connected,
             // to potentially cancel any pending connection request, or in case the device has
             // connected and we just haven't recieved the notification yet.
@@ -2807,6 +2829,41 @@ impl AndroidSession {
         });
 
         Ok(io_bus_tx)
+    }
+
+    fn require_connect(&self) -> Result<()> {
+        self.jvm.attach_current_thread(|env| {
+            if try_call_bool_method(
+                env,
+                &self.jsession,
+                self.check_bluetooth_connect_permission_method,
+                &[],
+            )? {
+                Ok(())
+            } else {
+                Err(Error::PermissionDenied(AndroidPermission::BluetoothConnect))
+            }
+        })
+    }
+
+    // A rejected JNI call can drop the pending read before its completion
+    // callback. Recheck the grant before reporting a channel error.
+    async fn gatt_response<T>(
+        &self, oneshot_rx: tokio::sync::oneshot::Receiver<Result<T>>,
+    ) -> Result<T> {
+        match oneshot_rx.await {
+            Ok(result) => result,
+            Err(err) => {
+                self.require_connect()?;
+                Err(err.into())
+            }
+        }
+    }
+
+    // Incoming callbacks must still reach the IO task after revocation.
+    fn gatt_request_bus(&self, handle: PeripheralHandle) -> Result<mpsc::UnboundedSender<IOCmd>> {
+        self.require_connect()?;
+        self.get_peripheral_io_task_bus(handle)
     }
 
     fn get_peripheral_io_task_bus(
@@ -3244,45 +3301,26 @@ impl BackendSession for AndroidSession {
         true
     }
     fn supports_select_peripheral(&self) -> bool {
-        true // Android supports device selection via Companion API
+        self.companion_enabled
     }
     fn supports_declare_peripheral(&self) -> bool {
         true
     }
     fn has_scan_permission(&self) -> bool {
-        let vm = self.jvm.clone();
-        let result: std::result::Result<bool, jni::errors::Error> =
-            vm.attach_current_thread(|jenv| {
-                let ble_session = self.jsession.as_ref();
-                let result = unsafe {
-                    jenv.call_method_unchecked(
-                        ble_session,
-                        self.check_bluetooth_scan_permission_method,
-                        jni::signature::ReturnType::Primitive(jni::signature::Primitive::Boolean),
-                        &[],
-                    )?
-                };
-                Ok(result.z()?)
-            });
-        result.unwrap_or(false)
+        self.jvm
+            .attach_current_thread(|env| {
+                try_call_bool_method(
+                    env,
+                    &self.jsession,
+                    self.check_bluetooth_scan_permission_method,
+                    &[],
+                )
+            })
+            .unwrap_or(false)
     }
 
     fn has_connect_permission(&self) -> bool {
-        let vm = self.jvm.clone();
-        let result: std::result::Result<bool, jni::errors::Error> =
-            vm.attach_current_thread(|jenv| {
-                let ble_session = self.jsession.as_ref();
-                let result = unsafe {
-                    jenv.call_method_unchecked(
-                        ble_session,
-                        self.check_bluetooth_connect_permission_method,
-                        jni::signature::ReturnType::Primitive(jni::signature::Primitive::Boolean),
-                        &[],
-                    )?
-                };
-                Ok(result.z()?)
-            });
-        result.unwrap_or(false)
+        self.require_connect().is_ok()
     }
 
     async fn start_scanning(&self, filter: &Filter) -> Result<()> {
@@ -3302,15 +3340,8 @@ impl BackendSession for AndroidSession {
                     &[JValue::Object(&uuid_jstr).as_jni()],
                 )?;
             }
-            let status = unsafe {
-                jenv.call_method_unchecked(
-                    ble_session,
-                    self.start_scanning_method,
-                    jni::signature::ReturnType::Primitive(jni::signature::Primitive::Int),
-                    &[],
-                )?
-            };
-            let status_code = status.i()?;
+            let status_code =
+                try_call_int_method(jenv, ble_session, self.start_scanning_method, &[])?;
             debug!(
                 "BLE: backend: start_scanning: jni done with status {}",
                 status_code
@@ -3319,7 +3350,10 @@ impl BackendSession for AndroidSession {
             match status_code {
                 SCAN_STATUS_SUCCESS => Ok(()),
                 SCAN_STATUS_PERMISSION_DENIED => {
-                    Err(Error::Other(anyhow!("BLUETOOTH_SCAN permission denied")))
+                    Err(Error::PermissionDenied(AndroidPermission::BluetoothScan))
+                }
+                SCAN_STATUS_LOCATION_DENIED => {
+                    Err(Error::PermissionDenied(AndroidPermission::FineLocation))
                 }
                 SCAN_STATUS_ALREADY_SCANNING => Err(Error::Other(anyhow!("Already scanning"))),
                 SCAN_STATUS_BLUETOOTH_UNAVAILABLE => {
@@ -3339,7 +3373,15 @@ impl BackendSession for AndroidSession {
         vm.attach_current_thread(|jenv| {
             let ble_session = self.jsession.as_ref();
 
-            try_call_void_method(jenv, ble_session, self.stop_scanning_method, &[])?;
+            try_call_void_method(jenv, ble_session, self.stop_scanning_method, &[]).map_err(
+                |err| {
+                    if matches!(err, Error::PeripheralAccessDenied) {
+                        Error::PermissionDenied(AndroidPermission::BluetoothScan)
+                    } else {
+                        err
+                    }
+                },
+            )?;
             debug!("BLE: backend: stop_scanning: jni done");
 
             Ok(())
@@ -3347,6 +3389,7 @@ impl BackendSession for AndroidSession {
     }
 
     async fn select_peripheral(&self, filter: &Filter) -> Result<()> {
+        self.require_connect()?;
         debug!("BLE: backend: select_peripheral");
         let vm = self.jvm.clone();
         let status: std::result::Result<i32, jni::errors::Error> =
@@ -3420,6 +3463,7 @@ impl BackendSession for AndroidSession {
     async fn peripheral_connect(&self, peripheral_handle: PeripheralHandle) -> Result<()> {
         trace!(function_name!());
 
+        self.require_connect()?;
         let io_bus_tx = self
             .ensure_peripheral_binding_and_io_task(peripheral_handle)
             .await?;
@@ -3453,20 +3497,20 @@ impl BackendSession for AndroidSession {
     }
 
     async fn peripheral_read_rssi(&self, peripheral_handle: PeripheralHandle) -> Result<i16> {
-        let io_bus_tx = self.get_peripheral_io_task_bus(peripheral_handle)?;
+        let io_bus_tx = self.gatt_request_bus(peripheral_handle)?;
 
         let (oneshot_tx, oneshot_rx) = tokio::sync::oneshot::channel();
         io_bus_tx.send(IOCmd::ReadRSSI {
             result_tx: oneshot_tx,
         })?;
 
-        oneshot_rx.await?
+        self.gatt_response(oneshot_rx).await
     }
 
     async fn peripheral_discover_gatt_services(
         &self, peripheral_handle: PeripheralHandle, of_interest_hint: Option<Vec<Uuid>>,
     ) -> Result<()> {
-        let io_bus_tx = self.get_peripheral_io_task_bus(peripheral_handle)?;
+        let io_bus_tx = self.gatt_request_bus(peripheral_handle)?;
 
         //let (oneshot_tx, oneshot_rx) = tokio::sync::oneshot::channel();
         io_bus_tx.send(IOCmd::RequestDiscoverServices {})?;
@@ -3478,6 +3522,7 @@ impl BackendSession for AndroidSession {
     async fn gatt_service_discover_includes(
         &self, peripheral_handle: PeripheralHandle, service_handle: ServiceHandle,
     ) -> Result<()> {
+        self.require_connect()?;
         debug!("gatt_service_discover_includes");
         let android_peripheral = self.android_peripheral_from_handle(peripheral_handle)?;
 
@@ -3537,6 +3582,7 @@ impl BackendSession for AndroidSession {
     async fn gatt_service_discover_characteristics(
         &self, peripheral_handle: PeripheralHandle, service_handle: ServiceHandle,
     ) -> Result<()> {
+        self.require_connect()?;
         debug!("gatt_service_discover_characteristics");
 
         let android_peripheral = self.android_peripheral_from_handle(peripheral_handle)?;
@@ -3607,7 +3653,7 @@ impl BackendSession for AndroidSession {
         &self, peripheral_handle: PeripheralHandle, service_handle: ServiceHandle,
         characteristic_handle: CharacteristicHandle, cache_mode: crate::CacheMode,
     ) -> Result<Vec<u8>> {
-        let io_bus_tx = self.get_peripheral_io_task_bus(peripheral_handle)?;
+        let io_bus_tx = self.gatt_request_bus(peripheral_handle)?;
 
         // Unlike most requests that notify their completion only via events we currently
         // support awaiting on the completion of a GATT characteristic read. We pass
@@ -3619,9 +3665,7 @@ impl BackendSession for AndroidSession {
             result_tx: oneshot_tx,
         })?;
 
-        // Note we recieve a Result through the oneshot, and we are just unwrapping any
-        // potential Recv error with the '?' here...
-        oneshot_rx.await?
+        self.gatt_response(oneshot_rx).await
     }
 
     async fn gatt_characteristic_write(
@@ -3629,7 +3673,7 @@ impl BackendSession for AndroidSession {
         characteristic_handle: CharacteristicHandle, write_type: crate::characteristic::WriteType,
         data: &[u8],
     ) -> Result<()> {
-        let io_bus_tx = self.get_peripheral_io_task_bus(peripheral_handle)?;
+        let io_bus_tx = self.gatt_request_bus(peripheral_handle)?;
 
         //let (oneshot_tx, oneshot_rx) = tokio::sync::oneshot::channel();
         io_bus_tx.send(IOCmd::RequestWriteCharacteristic {
@@ -3648,7 +3692,7 @@ impl BackendSession for AndroidSession {
         &self, peripheral_handle: PeripheralHandle, service_handle: ServiceHandle,
         characteristic_handle: CharacteristicHandle,
     ) -> Result<()> {
-        let io_bus_tx = self.get_peripheral_io_task_bus(peripheral_handle)?;
+        let io_bus_tx = self.gatt_request_bus(peripheral_handle)?;
         io_bus_tx.send(IOCmd::RequestSubscribeCharacteristic {
             characteristic_handle,
         })?;
@@ -3659,7 +3703,7 @@ impl BackendSession for AndroidSession {
         &self, peripheral_handle: PeripheralHandle, service_handle: ServiceHandle,
         characteristic_handle: CharacteristicHandle,
     ) -> Result<()> {
-        let io_bus_tx = self.get_peripheral_io_task_bus(peripheral_handle)?;
+        let io_bus_tx = self.gatt_request_bus(peripheral_handle)?;
         io_bus_tx.send(IOCmd::RequestUnsubscribeCharacteristic {
             characteristic_handle,
         })?;
@@ -3670,6 +3714,7 @@ impl BackendSession for AndroidSession {
         &self, peripheral_handle: PeripheralHandle, service_handle: ServiceHandle,
         characteristic_handle: CharacteristicHandle,
     ) -> Result<()> {
+        self.require_connect()?;
         let android_peripheral = self.android_peripheral_from_handle(peripheral_handle)?;
         let peripheral_state = android_peripheral.inner.state.read().unwrap();
 
@@ -3744,7 +3789,7 @@ impl BackendSession for AndroidSession {
         characteristic_handle: CharacteristicHandle, descriptor_handle: DescriptorHandle,
         cache_mode: CacheMode,
     ) -> Result<Vec<u8>> {
-        let io_bus_tx = self.get_peripheral_io_task_bus(peripheral_handle)?;
+        let io_bus_tx = self.gatt_request_bus(peripheral_handle)?;
 
         // Unlike most requests that notify their completion only via events we currently
         // support awaiting on the completion of a GATT characteristic read. We pass
@@ -3757,9 +3802,7 @@ impl BackendSession for AndroidSession {
             result_tx: oneshot_tx,
         })?;
 
-        // Note we recieve a Result through the oneshot, and we are just unwrapping any
-        // potential Recv error with the '?' here...
-        oneshot_rx.await?
+        self.gatt_response(oneshot_rx).await
     }
 
     async fn gatt_descriptor_write(
@@ -3767,7 +3810,7 @@ impl BackendSession for AndroidSession {
         characteristic_handle: CharacteristicHandle, descriptor_handle: DescriptorHandle,
         data: &[u8],
     ) -> Result<()> {
-        let io_bus_tx = self.get_peripheral_io_task_bus(peripheral_handle)?;
+        let io_bus_tx = self.gatt_request_bus(peripheral_handle)?;
 
         //let (oneshot_tx, oneshot_rx) = tokio::sync::oneshot::channel();
         io_bus_tx.send(IOCmd::RequestWriteDescriptor {
