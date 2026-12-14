@@ -15,7 +15,7 @@ tracing-subscriber = { version = "0.3", features = [
 ] }
 
 winit = "0.30"
-wgpu = "27"
+wgpu = "30"
 pollster = "0.2"
 bluey = { path = "../bluey" }
 tokio-stream = { version = "0.1", features = ["sync"] }
@@ -25,13 +25,12 @@ futures = "0.3"
 serde = "1"
 serde_json = "1"
 lazy_static = "1"
-egui = "0.33"
-egui-wgpu = { version = "0.33", features = ["winit"] }
-egui-winit = { version = "0.33", default-features = false, features = [
+egui = { version = "0.38", features = ["default_fonts"] }
+egui-wgpu = { version = "0.38", features = ["winit"] }
+egui-winit = { version = "0.38", default-features = false, features = [
     "wayland",
     "android-game-activity",
 ] }
-egui_demo_lib = "0.33"
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 tokio = { version = "1", features = [
@@ -57,14 +56,6 @@ ndk-context = "0.1.1"
 [patch.crates-io]
 #winit = { git = "https://github.com/rib/winit", branch = "android-activity" }
 #winit = { path="../../../winit" }
-
-# Egui 0.19 is missing some fixes for Android so we need to build against
-# git master for now
-#egui = { git = "https://github.com/emilk/egui" }
-#eframe = { git = "https://github.com/emilk/egui" }
-#egui_demo_lib = { git = "https://github.com/emilk/egui" }
-#egui = { path = "../../../egui/crates/egui" }
-#eframe = { path = "../../../egui/crates/eframe" }
 
 [features]
 default = []

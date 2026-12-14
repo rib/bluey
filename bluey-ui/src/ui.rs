@@ -1239,26 +1239,26 @@ impl State {
         }
     }
 
-    pub fn draw(&mut self, ctx: &egui::Context, ble_tx: &UnboundedSender<ble::BleRequest>) {
+    pub fn draw(&mut self, ui: &mut Ui, ble_tx: &UnboundedSender<ble::BleRequest>) {
         trace!("UI: draw");
 
         if !self.is_mobile {
-            egui::TopBottomPanel::top("menu_bar").show(ctx, |ui| {
+            egui::Panel::top("menu_bar").show(ui, |ui| {
                 self.draw_notices_header(ui);
 
                 self.draw_connect_buttons(ui, ble_tx);
             });
 
             if self.state == BleState::Idle || self.state == BleState::Scanning {
-                egui::SidePanel::left("devices")
+                egui::Panel::left("devices")
                     .resizable(false)
-                    .default_width(200.0)
-                    .show(ctx, |ui| {
+                    .default_size(200.0)
+                    .show(ui, |ui| {
                         self.draw_peripherals_list(ui, ble_tx);
                     });
             }
         }
-        egui::CentralPanel::default().show(ctx, |ui| {
+        egui::CentralPanel::default().show(ui, |ui| {
             egui::ScrollArea::vertical()
                 .auto_shrink(false)
                 .show(ui, |ui| {
@@ -1289,7 +1289,7 @@ impl State {
                 });
         });
         #[cfg(feature = "android-test")]
-        self.controls.finish(ctx);
+        self.controls.finish(ui.ctx());
     }
 
     pub fn handle_event(&mut self, event: Event, ble_tx: &UnboundedSender<ble::BleRequest>) {

@@ -4,7 +4,7 @@
 #![allow(dead_code)]
 
 use egui::ViewportId;
-use egui_wgpu::RendererOptions;
+use egui_wgpu::{RendererOptions, WgpuConfiguration, WgpuSetup};
 use std::num::NonZeroU32;
 use std::sync::Arc;
 use tracing::{error, trace};
@@ -102,13 +102,15 @@ fn _main(event_loop: winit::event_loop::EventLoop<ui::Event>, config: ble::BleSe
 
     let mut painter = pollster::block_on(Painter::new(
         ctx.clone(),
-        egui_wgpu::WgpuConfiguration::default(),
+        WgpuConfiguration {
+            wgpu_setup: WgpuSetup::from_display_handle(event_loop.owned_display_handle()),
+            ..Default::default()
+        },
         false, // don't require transparent backbuffer
         RendererOptions::default(),
     ));
 
     let mut window: Option<Window> = None;
-    let mut egui_demo_windows = egui_demo_lib::DemoWindows::default();
 
     let mut ui_state = ui::State::default();
 
@@ -195,9 +197,8 @@ fn _main(event_loop: winit::event_loop::EventLoop<ui::Event>, config: ble::BleSe
                             winit::event::WindowEvent::RedrawRequested => {
                                 trace!("Handling RedrawRequested Event");
                                 let raw_input = window.state.take_egui_input(&window.window);
-                                let full_output = ctx.run(raw_input, |ctx| {
-                                    //egui_demo_windows.ui(ctx);
-                                    ui_state.draw(ctx, &tx);
+                                let mut full_output = ctx.run_ui(raw_input, |ui| {
+                                    ui_state.draw(ui, &tx);
                                 });
                                 window.state.handle_platform_output(
                                     &window.window,
@@ -211,8 +212,9 @@ fn _main(event_loop: winit::event_loop::EventLoop<ui::Event>, config: ble::BleSe
                                         full_output.shapes,
                                         full_output.pixels_per_point,
                                     ),
-                                    &full_output.textures_delta,
+                                    &mut full_output.textures_delta,
                                     vec![],
+                                    &window.window,
                                 );
                             }
                             winit::event::WindowEvent::Resized(size) => {
