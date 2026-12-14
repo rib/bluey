@@ -91,9 +91,24 @@ impl LinuxSession {
     pub async fn new(
         config: &SessionConfig<'_>, backend_bus: mpsc::UnboundedSender<BackendEvent>,
     ) -> Result<Self> {
-        let session = bluer::Session::new().await.map_err(|e| Error::Unavailable(crate::State::Unknown(Some(format!("Failed to connect to Bluetooth daemon: {}", e)))))?;
-        let adapter = session.default_adapter().await.map_err(|e| Error::Unavailable(crate::State::Unsupported(Some(format!("Failed to get default adapter: {}", e)))))?;
-        adapter.set_powered(true).await.map_err(|e| Error::Unavailable(crate::State::Unsupported(Some(format!("Failed to power on adapter: {}", e)))))?;
+        let session = bluer::Session::new().await.map_err(|e| {
+            Error::Unavailable(crate::State::Unknown(Some(format!(
+                "Failed to connect to Bluetooth daemon: {}",
+                e
+            ))))
+        })?;
+        let adapter = session.default_adapter().await.map_err(|e| {
+            Error::Unavailable(crate::State::Unsupported(Some(format!(
+                "Failed to get default adapter: {}",
+                e
+            ))))
+        })?;
+        adapter.set_powered(true).await.map_err(|e| {
+            Error::Unavailable(crate::State::Unsupported(Some(format!(
+                "Failed to power on adapter: {}",
+                e
+            ))))
+        })?;
 
         Ok(LinuxSession {
             inner: Arc::new(LinuxSessionInner {
