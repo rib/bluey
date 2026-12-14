@@ -55,6 +55,8 @@ public class BleSession /*implements Closeable*/ {
     //private BluetoothGatt mConnectedGatt = null;
 
     private final boolean scanRequiresLocation;
+    private final int declaredPermissions;
+    private int lastPermissions = -1;
     private BluetoothManager manager = null;
     private BluetoothAdapter adapter = null;
 
@@ -68,7 +70,9 @@ public class BleSession /*implements Closeable*/ {
 
     public BleSession(Activity activity, int companionChooserRequestCode) {
         this.activity = new WeakReference<>(activity);
-        this.scanRequiresLocation = scanRequiresLocation(activity);
+        PackageInfo manifest = BlePermissions.manifest(activity);
+        this.scanRequiresLocation = BlePermissions.scanRequiresLocation(manifest);
+        this.declaredPermissions = BlePermissions.declared(manifest);
         BleSession.COMPANION_CHOOSER_REQUEST_CODE = companionChooserRequestCode;
 
         this.manager = (BluetoothManager)activity.getSystemService(Context.BLUETOOTH_SERVICE);
@@ -137,6 +141,7 @@ public class BleSession /*implements Closeable*/ {
         // since we're being explicitly disconnected from the native session
         if (sessionHandle == 0) {
             pendingSelection.compareAndSet(this, null);
+            BlePermissions.detach(this);
         }
     }
     public long getNativeSessionHandle() {
@@ -245,25 +250,37 @@ public class BleSession /*implements Closeable*/ {
         scannerFilters.add(filter);
     }
 
-    // Inspect the merged app manifest, not the library manifest. Android can
-    // accept a scan but silently filter all results without the location grant.
-    private static boolean scanRequiresLocation(Activity activity) {
-        try {
-            PackageInfo info = activity.getPackageManager().getPackageInfo(
-                    activity.getPackageName(), PackageManager.GET_PERMISSIONS);
-            if (info.requestedPermissions != null) {
-                for (int i = 0; i < info.requestedPermissions.length; i++) {
-                    if (Manifest.permission.BLUETOOTH_SCAN.equals(info.requestedPermissions[i])) {
-                        return (info.requestedPermissionsFlags[i] &
-                                PackageInfo.REQUESTED_PERMISSION_NEVER_FOR_LOCATION) == 0;
-                    }
-                }
-            }
-            return true;
-        } catch (PackageManager.NameNotFoundException e) {
-            throw new IllegalStateException(e);
+    public int permissionState() {
+        return BlePermissions.state(activity.get(), declaredPermissions);
+    }
+
+    public int requestPermissions(int mask) {
+        int undeclared = mask & ~declaredPermissions;
+        if (undeclared != 0) return undeclared;
+        return BlePermissions.request(this, activity.get(), mask) ? 0 : -1;
+    }
+
+    public void refreshPermissions() {
+        reportPermissions(0, false, false);
+    }
+
+    synchronized void reportPermissions(int requested, boolean cancelled, boolean failed) {
+        if (sessionHandle == 0) return;
+        if (failed) {
+            onPermissionUpdate(sessionHandle, requested, -1, false);
+            return;
+        }
+        int current = permissionState();
+        if (current != lastPermissions) {
+            lastPermissions = current;
+            onPermissionUpdate(sessionHandle, 0, current, false);
+        }
+        if (requested != 0) {
+            onPermissionUpdate(sessionHandle, requested, current, cancelled);
         }
     }
+
+    private native void onPermissionUpdate(long handle, int requested, int state, boolean cancelled);
 
     private boolean granted(String permission) {
         Activity host = activity.get();

@@ -1533,6 +1533,23 @@ impl Session {
             };
 
             match event {
+                BackendEvent::PermissionsChanged { permissions } => {
+                    let _ = session
+                        .event_bus
+                        .send(Event::PermissionsChanged { permissions });
+                }
+                BackendEvent::PermissionRequestCompleted {
+                    permissions,
+                    cancelled,
+                } => {
+                    let _ = session.event_bus.send(Event::PermissionRequestCompleted {
+                        permissions,
+                        cancelled,
+                    });
+                }
+                BackendEvent::PermissionRequestFailed => {
+                    let _ = session.event_bus.send(Event::PermissionRequestFailed);
+                }
                 BackendEvent::PeripheralFound { peripheral_handle } => {
                     session.ensure_peripheral_state(peripheral_handle);
                 }
@@ -1785,6 +1802,8 @@ impl Session {
 
         Ok(self.events()?.filter_map(move |event| async move {
             match event {
+                Event::PermissionsChanged { .. } | Event::PermissionRequestCompleted { .. } |
+                Event::PermissionRequestFailed => Some(event),
                 Event::PeripheralFound{..} => None,
                 Event::PeripheralSelectionCancelled | Event::PeripheralSelectionFailed { .. } => Some(event),
                 Event::PeripheralSelected { ref peripheral, .. } |
@@ -1910,5 +1929,38 @@ impl Session {
 
     pub(crate) fn backend_api(&self) -> &dyn BackendSession {
         self.backend.api()
+    }
+}
+
+#[cfg(target_os = "android")]
+impl Session {
+    fn android_backend(&self) -> Result<&android::session::AndroidSession> {
+        match &self.backend {
+            BackendSessionImpl::Android(backend) => Ok(backend),
+            _ => Err(Error::Unsupported),
+        }
+    }
+
+    /// Query a single Android grant and its current rationale flag without prompting.
+    pub fn permission_status(
+        &self, permission: crate::AndroidPermission,
+    ) -> Result<crate::PermissionStatus> {
+        self.android_backend()?.permission_status(permission)
+    }
+
+    /// Ask Android for the specified grants on the UI thread. Subscribe to
+    /// [`Self::events`] first. Success means queued, not granted. Forward the
+    /// Activity callback to BlePermissions.onRequestPermissionsResult to get
+    /// [`Event::PermissionRequestCompleted`] or [`Event::PermissionRequestFailed`].
+    pub async fn request_permissions(
+        &self, permissions: &[crate::AndroidPermission],
+    ) -> Result<()> {
+        self.android_backend()?.request_permissions(permissions)
+    }
+
+    /// Call on resume to publish [`Event::PermissionsChanged`] for settings changes.
+    /// The first refresh publishes a snapshot even if no grants are held.
+    pub fn refresh_permissions(&self) -> Result<()> {
+        self.android_backend()?.refresh_permissions()
     }
 }

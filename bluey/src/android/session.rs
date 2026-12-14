@@ -315,6 +315,9 @@ pub(crate) struct AndroidSessionInner {
     set_native_handle_method: JMethodID,
 
     companion_enabled: bool,
+    permission_state_method: JMethodID,
+    request_permissions_method: JMethodID,
+    refresh_permissions_method: JMethodID,
     check_bluetooth_scan_permission_method: JMethodID,
     check_bluetooth_connect_permission_method: JMethodID,
     select_device_method: JMethodID,
@@ -699,6 +702,31 @@ fn resolve_method_id<'sig, 'sig_args>(
 struct BleSessionNative;
 
 impl BleSessionNative {
+    extern "system" fn on_permission_update<'local>(
+        mut env: EnvUnowned<'local>, _session: JObject<'local>, handle: AndroidSessionHandle,
+        requested: jint, state: jint, cancelled: jboolean,
+    ) {
+        env.with_env(|_| -> jni::errors::Result<()> {
+            if let Some(session) = unsafe { IntoJHandle::clone_from_weak_handle(handle) } {
+                let event = if state < 0 {
+                    BackendEvent::PermissionRequestFailed
+                } else if requested == 0 {
+                    BackendEvent::PermissionsChanged {
+                        permissions: AndroidPermission::statuses(-1, state),
+                    }
+                } else {
+                    BackendEvent::PermissionRequestCompleted {
+                        permissions: AndroidPermission::statuses(requested, state),
+                        cancelled,
+                    }
+                };
+                let _ = session.backend_bus.send(event);
+            }
+            Ok(())
+        })
+        .resolve::<jni::errors::ThrowRuntimeExAndDefault>()
+    }
+
     extern "system" fn on_companion_selection_ended<'caller>(
         mut unowned_env: EnvUnowned<'caller>, _session: JObject<'caller>,
         session_handle: AndroidSessionHandle, cancelled: jboolean, reason: JString<'caller>,
@@ -1208,6 +1236,10 @@ impl BleSessionNative {
                 session_class,
                 &[
                     session_native_method! {
+                        raw fn on_permission_update(handle: AndroidSessionHandle, requested: jint, state: jint, cancelled: jboolean),
+                        fn = BleSessionNative::on_permission_update,
+                    },
+                    session_native_method! {
                         raw fn on_companion_selection_ended(session_handle: AndroidSessionHandle, cancelled: jboolean, reason: JString),
                         fn = BleSessionNative::on_companion_selection_ended,
                     },
@@ -1359,6 +1391,24 @@ impl AndroidSession {
                         &[],
                     )?
                     .z()?,
+                permission_state_method: resolve_method_id(
+                    env,
+                    &session_class,
+                    jni_str!("permissionState"),
+                    jni_sig!("()I"),
+                )?,
+                request_permissions_method: resolve_method_id(
+                    env,
+                    &session_class,
+                    jni_str!("requestPermissions"),
+                    jni_sig!("(I)I"),
+                )?,
+                refresh_permissions_method: resolve_method_id(
+                    env,
+                    &session_class,
+                    jni_str!("refreshPermissions"),
+                    jni_sig!("()V"),
+                )?,
                 check_bluetooth_scan_permission_method: resolve_method_id(
                     env,
                     &session_class,
@@ -2829,6 +2879,44 @@ impl AndroidSession {
         });
 
         Ok(io_bus_tx)
+    }
+
+    pub(crate) fn permission_status(
+        &self, permission: AndroidPermission,
+    ) -> Result<crate::PermissionStatus> {
+        self.jvm.attach_current_thread(|env| {
+            let state =
+                try_call_int_method(env, &self.jsession, self.permission_state_method, &[])?;
+            Ok(permission.status(state))
+        })
+    }
+
+    pub(crate) fn request_permissions(&self, permissions: &[AndroidPermission]) -> Result<()> {
+        let mask = AndroidPermission::request_mask(permissions)?;
+        self.jvm.attach_current_thread(|env| {
+            match try_call_int_method(
+                env,
+                &self.jsession,
+                self.request_permissions_method,
+                &[JValue::Int(mask).as_jni()],
+            )? {
+                0 => Ok(()),
+                -1 => Err(Error::PermissionRequestInProgress),
+                missing => {
+                    let permission = permissions
+                        .iter()
+                        .find(|&&p| p as i32 & missing != 0)
+                        .ok_or(Error::InvalidPermissionRequest)?;
+                    Err(Error::PermissionNotDeclared(*permission))
+                }
+            }
+        })
+    }
+
+    pub(crate) fn refresh_permissions(&self) -> Result<()> {
+        self.jvm.attach_current_thread(|env| {
+            try_call_void_method(env, &self.jsession, self.refresh_permissions_method, &[])
+        })
     }
 
     fn require_connect(&self) -> Result<()> {

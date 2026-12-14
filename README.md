@@ -67,6 +67,55 @@ AAR must declare the permissions they use in their own manifest.
   Bluetooth permission alone may start a scan without delivering results.
   See [Android Bluetooth permissions](https://developer.android.com/develop/connectivity/bluetooth/bt-permissions).
 
+### Optional Android permission helper
+
+Bluey never launches a permission dialog automatically. You can use your own
+Activity permission flow and query `session.has_scan_permission()` and
+`session.has_connect_permission()` just before use. The scan check accounts
+for the merged manifest's location assertion. Protected operations can
+still return `Error::PermissionDenied(AndroidPermission)` after revocation.
+
+To use Bluey's helper, reserve `BlePermissions.REQUEST_CODE` (0x4259) and
+forward runtime results in the Activity that owns the session.
+
+```java
+import io.github.bluey_project.bluey.BlePermissions;
+
+// In the Activity
+@Override
+public void onRequestPermissionsResult(int code, String[] permissions, int[] results) {
+    super.onRequestPermissionsResult(code, permissions, results);
+    BlePermissions.onRequestPermissionsResult(this, code, permissions, results);
+}
+```
+
+Subscribe to `session.events()` before making requests. In your Rust handler
+for a user-initiated action, check the grant and explain why it is needed.
+Let the user cancel before continuing.
+
+```rust
+use bluey::{AndroidPermission::BluetoothConnect, PermissionStatus};
+
+// Inspect this before drawing your explanation.
+let status = session.permission_status(BluetoothConnect)?;
+if let PermissionStatus::NotGranted { should_show_rationale } = status {
+    // After the user confirms, queue the prompt on Android's UI thread.
+    session.request_permissions(&[BluetoothConnect]).await?;
+}
+```
+
+A successful request means queued. Handle `Event::PermissionRequestCompleted`
+for each request, including unchanged grants. Inspect each permission's
+status and the `cancelled` flag. `Event::PermissionRequestFailed` indicates
+a launch failure. Only one helper request may be pending. Undeclared
+permissions are rejected before prompting.
+
+Call `session.refresh_permissions()?` when the Activity resumes. The first
+refresh and subsequent changes publish `Event::PermissionsChanged`. Android
+may restart your process on revocation, so always check at startup too.
+A false rationale flag alone cannot distinguish a first request from a
+prior denial. Respect refusals and avoid automatically retrying.
+
 ## Device selection
 
 Subscribe to `session.events()` before calling `session.select_peripheral(filter).await`.

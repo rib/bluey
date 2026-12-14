@@ -234,16 +234,8 @@ pub enum CacheMode {
     Uncached,
 }
 
-/// Android runtime permissions used by a BLE client. Declaring and requesting
-/// permissions is the responsibility of the host application.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-#[repr(i32)]
-pub enum AndroidPermission {
-    BluetoothScan = 1,
-    BluetoothConnect = 2,
-    CoarseLocation = 4,
-    FineLocation = 8,
-}
+mod permissions;
+pub use permissions::{AndroidPermission, PermissionStatus};
 
 #[derive(Debug, thiserror::Error, Clone)]
 pub enum GattError {
@@ -278,6 +270,14 @@ pub enum GattError {
 
 #[derive(Clone, Debug)]
 pub(crate) enum BackendEvent {
+    PermissionsChanged {
+        permissions: Vec<(AndroidPermission, PermissionStatus)>,
+    },
+    PermissionRequestCompleted {
+        permissions: Vec<(AndroidPermission, PermissionStatus)>,
+        cancelled: bool,
+    },
+    PermissionRequestFailed,
     PeripheralFound {
         peripheral_handle: PeripheralHandle,
     },
@@ -378,6 +378,20 @@ pub(crate) enum BackendEvent {
 #[non_exhaustive]
 #[derive(Clone, Debug)]
 pub enum Event {
+    /// Initial Android permission snapshot or a change observed on refresh.
+    #[non_exhaustive]
+    PermissionsChanged {
+        permissions: Vec<(AndroidPermission, PermissionStatus)>,
+    },
+    /// One result per requested permission, even if the grants did not change.
+    /// An interrupted system dialog has `cancelled` set.
+    #[non_exhaustive]
+    PermissionRequestCompleted {
+        permissions: Vec<(AndroidPermission, PermissionStatus)>,
+        cancelled: bool,
+    },
+    /// Android could not display the requested permission dialog.
+    PermissionRequestFailed,
     #[non_exhaustive]
     PeripheralFound {
         peripheral: Peripheral,
@@ -550,6 +564,15 @@ pub enum State {
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
+    #[error("Specify at least one permission and request coarse location alongside fine location")]
+    InvalidPermissionRequest,
+
+    #[error("A permission request is already in progress")]
+    PermissionRequestInProgress,
+
+    #[error("Permission is missing from the app manifest: {0:?}")]
+    PermissionNotDeclared(AndroidPermission),
+
     #[error("Permission denied: {0:?}")]
     PermissionDenied(AndroidPermission),
 
