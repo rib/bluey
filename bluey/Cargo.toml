@@ -4,7 +4,7 @@ readme = "README.md"
 version = "0.1.0"
 keywords = ["bluetooth", "ble", "gatt"]
 categories = ["hardware-support"]
-license = "MIT"
+license.workspace = true
 repository = "https://github.com/rib/bluey"
 edition = "2021"
 

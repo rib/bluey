@@ -363,3 +363,12 @@ various web bluetooth backends in Rust which are linked [here](https://szeged.gi
 # Name
 _The hardest part with any new project is the naming; so big thanks to the
  [team](https://www.bbc.co.uk/news/uk-36225652) that voted on our new name!_
+
+## License
+
+Licensed under either of
+
+ * Apache License, Version 2.0, ([LICENSE-APACHE](../LICENSE-APACHE) or http://www.apache.org/licenses/LICENSE-2.0)
+ * MIT license ([LICENSE-MIT](../LICENSE-MIT) or http://opensource.org/licenses/MIT)
+
+at your option.

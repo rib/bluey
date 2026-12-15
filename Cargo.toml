@@ -6,5 +6,8 @@ default-members = ["bluey", "bluey-web"]
 
 exclude = ["bluey-ui"]
 
+[workspace.package]
+license = "MIT OR Apache-2.0"
+
 [workspace.dependencies]
 uuid = { version = "1", features = ["v4"] }
