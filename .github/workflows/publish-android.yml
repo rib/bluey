@@ -1,0 +1,69 @@
+name: Publish Bluey Android to Maven Central
+
+on:
+  push:
+    tags:
+      - 'android-v*'
+
+permissions:
+  contents: read
+
+jobs:
+  publish:
+    if: github.event.created && !github.event.deleted
+    runs-on: ubuntu-24.04
+    environment: maven-central
+    timeout-minutes: 30
+    defaults:
+      run:
+        working-directory: bluey/src/java
+        shell: bash
+
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Select the release version
+        run: |
+          if [[ ! $GITHUB_REF_NAME =~ ^android-v[0-9]+\.[0-9]+\.[0-9]+(-RC[1-9][0-9]*)?$ ]]; then
+            echo "::error::Expected android-vX.Y.Z or android-vX.Y.Z-RC1 (or higher)"
+            exit 1
+          fi
+          suffix=${BASH_REMATCH[1]}
+          echo "ORG_GRADLE_PROJECT_versionSuffix=$suffix" >> "$GITHUB_ENV"
+          if [[ -z $suffix ]]; then
+            echo "ORG_GRADLE_PROJECT_allowFullRelease=true" >> "$GITHUB_ENV"
+          fi
+
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      - name: Build and check the Android library
+        run: ./gradlew --no-daemon build generatePomFileForMavenPublication
+
+      - name: Check the Maven version against the tag
+        shell: python
+        run: |
+          import os
+          import xml.etree.ElementTree as ET
+
+          pom = ET.parse("build/publications/maven/pom-default.xml")
+          version = pom.findtext("{*}version")
+          if os.environ["GITHUB_REF_NAME"] != f"android-v{version}":
+              raise SystemExit(f"Tag does not match Maven version {version}. Check baseVersion in build.gradle.")
+
+      - name: Sign and upload for manual publication in the Central Portal
+        env:
+          ORG_GRADLE_PROJECT_mavenCentralUsername: ${{ secrets.CENTRAL_USERNAME }}
+          ORG_GRADLE_PROJECT_mavenCentralPassword: ${{ secrets.CENTRAL_TOKEN }}
+          ORG_GRADLE_PROJECT_signingInMemoryKey: ${{ secrets.MAVEN_GPG_PRIVATE_KEY }}
+          ORG_GRADLE_PROJECT_signingInMemoryKeyPassword: ${{ secrets.MAVEN_GPG_PASSPHRASE }}
+        run: |
+          : "${ORG_GRADLE_PROJECT_mavenCentralUsername:?Missing CENTRAL_USERNAME}"
+          : "${ORG_GRADLE_PROJECT_mavenCentralPassword:?Missing CENTRAL_TOKEN}"
+          : "${ORG_GRADLE_PROJECT_signingInMemoryKey:?Missing MAVEN_GPG_PRIVATE_KEY}"
+          : "${ORG_GRADLE_PROJECT_signingInMemoryKeyPassword:?Missing MAVEN_GPG_PASSPHRASE}"
+          ./gradlew --no-daemon publishToMavenCentral
