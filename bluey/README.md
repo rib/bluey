@@ -26,7 +26,7 @@ browsing their services, characteristics and descriptors - including
 reading and subscribing to characteristic values and reading descriptor
 values.
 
-![Screenshot of Bluey-UI showing heart rate monitor](https://github.com/rib/bluey/blob/main/bluey-ui/docs/images/bluey_ui_hrm.png)
+![Screenshot of Bluey-UI showing heart rate monitor](https://github.com/bluey-project/bluey/blob/main/bluey-ui/docs/images/bluey_ui_hrm.png)
 
 # Features
 

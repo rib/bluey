@@ -28,8 +28,7 @@ version = baseVersion + versionSuffix
 // Project metadata
 def projectName = 'Bluey'
 def projectDescription = 'A cross-platform Bluetooth Low Energy library for Rust'
-def projectUrl = 'https://github.com/rib/bluey'
-def scmUrl = 'https://github.com/rib/bluey'
+def projectUrl = 'https://github.com/bluey-project/bluey'
 
 description = projectDescription
 
@@ -85,9 +84,9 @@ mavenPublishing {
         }
 
         scm {
-            url = scmUrl
-            connection = "scm:git:git://github.com/rib/bluey.git"
-            developerConnection = "scm:git:ssh://git@github.com/rib/bluey.git"
+            url = projectUrl
+            connection = "scm:git:${projectUrl}.git"
+            developerConnection = "scm:git:ssh://git@github.com/bluey-project/bluey.git"
         }
     }
 

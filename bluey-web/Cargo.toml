@@ -6,7 +6,7 @@ description = "A wasm package for Bluey McBlueFace"
 keywords = ["bluetooth", "ble", "gatt"]
 categories = ["hardware-support"]
 license.workspace = true
-repository = "https://github.com/rib/bluey"
+repository = "https://github.com/bluey-project/bluey"
 edition = "2018"
 
 [lib]

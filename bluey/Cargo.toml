@@ -5,7 +5,7 @@ version = "0.1.0"
 keywords = ["bluetooth", "ble", "gatt"]
 categories = ["hardware-support"]
 license.workspace = true
-repository = "https://github.com/rib/bluey"
+repository = "https://github.com/bluey-project/bluey"
 edition = "2021"
 
 # See more keys and their definitions at https://doc.rust-lang.org/cargo/reference/manifest.html
